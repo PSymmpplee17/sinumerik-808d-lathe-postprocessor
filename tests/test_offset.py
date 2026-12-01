@@ -1,3 +1,5 @@
+import math
+
 import pytest
 from pytest import approx
 
@@ -60,11 +62,29 @@ def test_offset_concave_arc_big_enough_shrinks():
 
 
 def test_offset_self_intersection():
-    # a narrow slot, 0.5 wide, offset by 0.8 into the air: offsets cross
-    prof = [Line(Point(0, 10), Point(-5, 10)), Line(Point(-5, 10), Point(-5, 10.5)),
-            Line(Point(-5, 10.5), Point(-10, 10.5)), Line(Point(-10, 10.5), Point(-10, 10))]
-    with pytest.raises(GeometryError):
+    # every join exists (found by search), yet non-adjacent offsets cross
+    pts = [Point(0, 10), Point(1, 13), Point(-3, 14), Point(-2, 13), Point(-1, 16)]
+    prof = [Line(a, b) for a, b in zip(pts, pts[1:])]
+    with pytest.raises(GeometryError, match="самопересекается"):
         offset_profile(prof, 0.8, left=False)
+
+
+def test_offset_inverted_riser_raises():
+    # 0.9 high riser between two concave corners: both trims land in reverse order
+    prof = [Line(Point(0, 10), Point(-5, 10)), Line(Point(-5, 10), Point(-5, 10.9)),
+            Line(Point(-5, 10.9), Point(0, 10.9))]
+    with pytest.raises(GeometryError, match="короче радиуса"):
+        offset_profile(prof, 0.8, left=False)
+
+
+def test_offset_concave_corner_line_to_arc_trim():
+    # line heading left, then a cw arc (centre (-2,14), R5) bending up: right turn, offset overlaps
+    prof = [Line(Point(0, 10), Point(-5, 10)), Arc(Point(-5, 10), Point(-7, 14), Point(-2, 14), cw=True)]
+    out = offset_profile(prof, 0.8, left=False)
+    q = Point(-2 - math.sqrt(7.4), 10.8)  # (z+2)^2 + 3.2^2 = 4.2^2 on y = 10.8
+    assert len(out) == 2 and out[0].a == approx(Point(0, 10.8))
+    assert out[0].b == approx(q) and out[1].a == approx(q)
+    assert out[1].b == approx(Point(-6.2, 14)) and radius(out[1]) == approx(4.2)
 
 
 def test_normalize_roundtrip():

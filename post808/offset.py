@@ -5,7 +5,7 @@ from math import hypot
 from typing import List
 
 from .geometry import (EPS, Arc, Element, GeometryError, Line, Point, intersect, mirror_x,
-                       radius, right_normal, tangent_end, tangent_start, translate)
+                       radius, right_normal, sweep, tangent_end, tangent_start, translate)
 from .tools import Tool, edge_offset, normalize_tool  # noqa: F401  (normalize_tool re-exported)
 
 
@@ -55,7 +55,15 @@ def offset_profile(profile: List[Element], dist: float, left: bool) -> List[Elem
             ends[i], starts[i + 1] = q, q
     out: List[Element] = []
     for i, e in enumerate(offs):
-        out.append(_cut(e, starts[i], ends[i]))
+        cut = _cut(e, starts[i], ends[i])
+        if isinstance(e, Line):
+            t = tangent_start(profile[i])
+            inverted = (ends[i].z - starts[i].z) * t[0] + (ends[i].x - starts[i].x) * t[1] <= EPS
+        else:  # a reversed trim wraps to a sweep larger than the original arc
+            inverted = sweep(cut) > sweep(e) + EPS / radius(e)
+        if inverted:
+            raise GeometryError("пластина не помещается: элемент контура короче радиуса")
+        out.append(cut)
         if i in joins:
             out.append(joins[i])
     for i in range(len(out)):
