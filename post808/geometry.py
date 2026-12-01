@@ -107,13 +107,15 @@ def _line_circle(l: Line, c: Point, r: float) -> List[Point]:
     dz, dx = l.b.z - l.a.z, l.b.x - l.a.x
     n = hypot(dz, dx)
     fz, fx = l.a.z - c.z, l.a.x - c.x
-    qa = dz * dz + dx * dx
-    qb = 2 * (fz * dz + fx * dx)
-    disc = qb * qb - 4 * qa * (fz * fz + fx * fx - r * r)
-    if disc < -EPS * n:
+    dist = abs(fz * dx - fx * dz) / n  # centre-to-line distance
+    if dist > r + EPS:
         return []
-    root = sqrt(max(disc, 0.0))
-    ts = [(-qb - root) / (2 * qa)] if root < EPS else [(-qb - root) / (2 * qa), (-qb + root) / (2 * qa)]
+    t0 = -(fz * dz + fx * dx) / (n * n)  # foot of the perpendicular
+    if abs(dist - r) <= EPS:
+        ts = [t0]
+    else:
+        h = sqrt(max(r * r - dist * dist, 0.0)) / n
+        ts = [t0 - h, t0 + h]
     return [Point(l.a.z + t * dz, l.a.x + t * dx) for t in ts if -EPS / n <= t <= 1 + EPS / n]
 
 
