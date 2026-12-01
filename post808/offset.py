@@ -5,7 +5,8 @@ from math import hypot
 from typing import List
 
 from .geometry import (EPS, Arc, Element, GeometryError, Line, Point, intersect, mirror_x,
-                       radius, right_normal, sweep, tangent_end, tangent_start, translate)
+                       radius, right_normal, tangent_end, tangent_start, translate)
+from .geometry import _ang, _offset, TAU  # noqa: E402  (angular position along an arc)
 from .tools import Tool, edge_offset, normalize_tool  # noqa: F401  (normalize_tool re-exported)
 
 
@@ -34,6 +35,16 @@ def _cut(e: Element, a: Point, b: Point) -> Element:
     return Line(a, b) if isinstance(e, Line) else Arc(a, b, e.c, e.cw)
 
 
+def _inverted(e: Element, orig: Element, a: Point, b: Point) -> bool:
+    """True if the trimmed points a->b run against the travel direction of `e`."""
+    if isinstance(e, Line):
+        t = tangent_start(orig)
+        return (b.z - a.z) * t[0] + (b.x - a.x) * t[1] <= EPS
+    tol = EPS / radius(e)
+    so, eo = _offset(e, _ang(e.c, a)), _offset(e, _ang(e.c, b))
+    return so > eo - tol and not (so > TAU - tol and eo > tol)  # so ~ 2pi is a start at 0
+
+
 def offset_profile(profile: List[Element], dist: float, left: bool) -> List[Element]:
     offs = [_shift(e, dist, left) for e in profile]
     starts = [e.a for e in offs]
@@ -56,11 +67,7 @@ def offset_profile(profile: List[Element], dist: float, left: bool) -> List[Elem
     out: List[Element] = []
     for i, e in enumerate(offs):
         cut = _cut(e, starts[i], ends[i])
-        if isinstance(e, Line):
-            t = tangent_start(profile[i])
-            inverted = (ends[i].z - starts[i].z) * t[0] + (ends[i].x - starts[i].x) * t[1] <= EPS
-        else:  # a reversed trim wraps to a sweep larger than the original arc
-            inverted = sweep(cut) > sweep(e) + EPS / radius(e)
+        inverted = _inverted(e, profile[i], starts[i], ends[i])
         if inverted:
             raise GeometryError("пластина не помещается: элемент контура короче радиуса")
         out.append(cut)

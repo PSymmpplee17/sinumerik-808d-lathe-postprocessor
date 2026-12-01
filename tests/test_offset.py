@@ -4,7 +4,7 @@ import pytest
 from pytest import approx
 
 from post808.geometry import Arc, GeometryError, Line, Point, mirror_x, radius
-from post808.offset import denormalize, normalize, offset_profile, p_path
+from post808.offset import _inverted, denormalize, normalize, offset_profile, p_path
 from tests.fixtures import T3
 
 
@@ -85,6 +85,17 @@ def test_offset_concave_corner_line_to_arc_trim():
     assert len(out) == 2 and out[0].a == approx(Point(0, 10.8))
     assert out[0].b == approx(q) and out[1].a == approx(q)
     assert out[1].b == approx(Point(-6.2, 14)) and radius(out[1]) == approx(4.2)
+
+
+def test_inverted_trim_on_arc_over_180():
+    # 300 degree cw arc from angle 90 deg to -210 deg about the origin, R=10
+    arc = Arc(Point(0, 10), Point(-8.66, 5), Point(0, 0), cw=True)
+    at = lambda deg: Point(10 * math.cos(math.radians(deg)), 10 * math.sin(math.radians(deg)))
+    assert _inverted(arc, arc, at(0), at(90)) is True        # start 90 deg along, end 0 along
+    assert _inverted(arc, arc, at(30), at(-60)) is False     # legit: start 60 along, end 150 along
+    assert _inverted(arc, arc, at(-60), at(30)) is True      # start 150 along, end 60 along
+    assert _inverted(arc, arc, at(-60), at(-60 + 1e-9)) is True
+    assert _inverted(arc, arc, arc.a, arc.b) is False        # untrimmed
 
 
 def test_normalize_roundtrip():
