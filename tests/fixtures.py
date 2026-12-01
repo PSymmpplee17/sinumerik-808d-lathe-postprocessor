@@ -22,3 +22,15 @@ VGROOVE = [
     Line(Point(-10 - _W, 8), Point(-10 - 2 * _W, 10)),
     Line(Point(-10 - 2 * _W, 10), Point(-25, 10)),
 ]
+
+from post808.model import CutData  # noqa: E402
+
+CUT = CutData(0.1, vc=200)
+T_BORE = Tool(4, 1, "boring", 0.4, 2)
+# True coordinates (x = radius), hole dia 20 in blank dia 60: chamfer on dia 30, dia 30 to z=-15, step to dia 24 to z=-25.
+BORE_PROFILE = [
+    Line(Point(0, 16), Point(-1, 15)),
+    Line(Point(-1, 15), Point(-15, 15)),
+    Line(Point(-15, 15), Point(-15, 12)),
+    Line(Point(-15, 12), Point(-25, 12)),
+]
