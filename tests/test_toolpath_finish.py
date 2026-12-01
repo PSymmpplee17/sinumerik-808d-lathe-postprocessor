@@ -82,9 +82,8 @@ def test_range_uses_normal_lead_when_tangent_hits_shoulder():
     safe = SafeSettings(lead_len=4)
     op = _fin(hook, tool=VBMT, blank=Blank(20, 60), safe=safe, range=(3, 3))
     assert not op.issues and op.start == approx(Point(-6, 14))
-    op0 = _fin(hook, tool=VBMT, blank=Blank(20, 60), safe=safe, range=(0, 0))
-    assert op0.start == approx(Point(4, 10))                       # tangent lead-in is clear
-    assert op0.moves[-1].end == approx(Point(-3, 14))              # tangent lead-out hits the 45-degree wall: normal into air
+    op0 = _fin(hook, tool=VBMT, blank=Blank(20, 60), safe=safe, range=(0, 0))  # both lead-outs touch the riser corner
+    assert op0.moves == [] and [i.code for i in op0.issues] == ["LEAD"]
 
 
 def test_undercut_allowed_keeps_face_first_and_continuous():
@@ -102,3 +101,38 @@ def test_passes_repeat_with_rapid_to_start():
     one, two = _fin(STEPPED), _fin(STEPPED, passes=2)
     assert len(two.moves) > 2 * len(one.moves) - 1
     assert two.moves[len(one.moves)].kind == "rapid" and two.moves[-1].comp == "G40"
+
+
+RIDGE = [Line(Point(0, 10), Point(-5, 10)), Line(Point(-5, 10), Point(-10, 14)),
+         Line(Point(-10, 14), Point(-15, 10)), Line(Point(-15, 10), Point(-25, 10))]
+
+
+def test_tangent_lead_never_enters_material_at_range_boundary():
+    for mode in ("controller", "computed"):
+        op = _fin(RIDGE, tool=VBMT, blank=Blank(28, 60), range=(1, 1), comp=mode)
+        assert not op.issues and op.start.z > -5 and op.start.x >= 10 - 1e-9, mode
+        op = _fin(RIDGE, tool=VBMT, blank=Blank(28, 60), range=(1, 2), comp=mode)
+        assert not op.issues and op.moves[-1].end.z < -15 and op.moves[-1].end.x >= 10 - 1e-9, mode
+
+
+def test_passes_return_clears_ridge():
+    for rng in ((1, 1), (1, 2)):
+        op = _fin(RIDGE, tool=VBMT, blank=Blank(28, 60), range=rng, passes=2)
+        rapids = [m for m in op.moves if m.kind == "rapid"]
+        assert len(rapids) == 3 and rapids[0].end.x >= 14 + 2 - 1e-9 and rapids[1].end.x >= 16 - 1e-9
+
+
+def test_bad_range_and_empty_profile():
+    for rng in ((5, 6), (2, 1), (-1, 1)):
+        op = _fin(STEPPED, range=rng)
+        assert op.moves == [] and [i.code for i in op.issues] == ["BAD_PARAM"]
+    op = _fin([])
+    assert op.moves == [] and [i.code for i in op.issues] == ["BAD_PARAM"]
+
+
+def test_controller_mode_also_reports_gouge():
+    from post808.geometry import Arc
+    concave = [Line(Point(0, 10), Point(-5, 10)), Arc(Point(-5, 10), Point(-5.5, 10.5), Point(-5, 10.5), True),
+               Line(Point(-5.5, 10.5), Point(-10, 10.5))]
+    op = _fin(concave, comp="controller")
+    assert op.moves == [] and [i.code for i in op.issues] == ["GOUGE"]

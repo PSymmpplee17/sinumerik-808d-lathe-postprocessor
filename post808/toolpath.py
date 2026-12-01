@@ -67,20 +67,41 @@ def facing_path(blank: Blank, tool: Tool, op: Facing, safe: SafeSettings) -> OpP
     return OpPath(start, moves, "outer", [])
 
 
-def _blocked(seg: Line, obstacle: List[Element], p: Point) -> bool:
-    return any(hypot(q.z - p.z, q.x - p.x) > 1e-6 for e in obstacle for q in intersect(seg, e))
+def _blocked(seg: Line, obstacle: List[Element], p: Point, tol: float = 1e-6) -> bool:
+    return any(hypot(q.z - p.z, q.x - p.x) > tol for e in obstacle for q in intersect(seg, e))
 
 
-def _lead(path: List[Element], obstacle: List[Element], length: float, first: bool) -> Point:
-    """Tangent lead-in (backward) or lead-out (forward); a normal into air if the tangent hits the profile."""
+def _tops(e: Element, z: float) -> List[float]:
+    """x of element e at the given z (constant-z lines are walls and give none)."""
+    if isinstance(e, Line):
+        dz = e.b.z - e.a.z
+        t = (z - e.a.z) / dz if abs(dz) > EPS else -1.0
+        return [e.a.x + t * (e.b.x - e.a.x)] if -1e-9 <= t <= 1 + 1e-9 else []
+    far = 1e6
+    return [q.x for q in intersect(Line(Point(z, -far), Point(z, far)), e)]
+
+
+def _in_material(q: Point, obstacle: List[Element]) -> bool:
+    """True if q lies strictly below the profile at its z (points on a constant-z wall are surface)."""
+    tops = [h for e in obstacle for h in _tops(e, q.z)]
+    on_wall = any(isinstance(e, Line) and abs(e.b.z - e.a.z) < EPS and abs(e.a.z - q.z) < 1e-6
+                  and min(e.a.x, e.b.x) - 1e-6 <= q.x <= max(e.a.x, e.b.x) + 1e-6 for e in obstacle)
+    return bool(tops) and q.x < max(tops) - 1e-6 and not on_wall
+
+
+def _lead(path: List[Element], obstacle: List[Element], length: float, first: bool, tol: float = 1e-6) -> Optional[Point]:
+    """Tangent lead-in (backward) or lead-out (forward); a normal into air if the tangent hits or enters material."""
     p = path[0].a if first else path[-1].b
     t = tangent_start(path[0]) if first else tangent_end(path[-1])
     k = -length if first else length
-    q = Point(p.z + k * t[0], p.x + k * t[1])
-    if not _blocked(Line(p, q), obstacle, p):
-        return q
-    n = right_normal(t)
-    return Point(p.z + length * n[0], p.x + length * n[1])
+    for d, kk in ((t, k), (right_normal(t), length)):
+        q = Point(p.z + kk * d[0], p.x + kk * d[1])
+        seg = Line(p, q)
+        pts = [Point(p.z + (q.z - p.z) * i / 8, p.x + (q.x - p.x) * i / 8) for i in range(1, 9)]
+        if not _blocked(seg, obstacle, p, tol) and not any(
+                _in_material(u, obstacle) for u in pts if hypot(u.z - p.z, u.x - p.x) > tol):
+            return q
+    return None
 
 
 def _moves(path: List[Element], feed: float, controller: bool, a: Point, b: Point) -> List[Move]:
@@ -91,11 +112,21 @@ def _moves(path: List[Element], feed: float, controller: bool, a: Point, b: Poin
     return out
 
 
+def _fail(side: str, issues: List[Issue], code: str, msg: str) -> OpPath:
+    return OpPath(Point(0.0, 0.0), [], side, issues + [Issue("error", code, msg)])
+
+
 def finishing_path(profile: List[Element], blank: Blank, tool: Tool, op: Finishing, safe: SafeSettings) -> OpPath:
     side = op.side
-    prof = normalize(closed_profile(profile, blank, side), side)
+    if not profile:
+        return _fail(side, [], "BAD_PARAM", "Контур пуст: нечего обрабатывать")
+    full = normalize(closed_profile(profile, blank, side), side)
+    prof = full
     if op.range is not None:
-        prof = prof[op.range[0]:op.range[1] + 1]
+        i, j = op.range
+        if not 0 <= i <= j < len(full):
+            return _fail(side, [], "BAD_PARAM", "Диапазон элементов %s вне контура (элементов: %d)" % (list(op.range), len(full)))
+        prof = full[i:j + 1]
     nt = normalize_tool(tool, side)
     prof, changed = reachable_profile(prof, nt, True)
     issues: List[Issue] = []
@@ -106,26 +137,37 @@ def finishing_path(profile: List[Element], blank: Blank, tool: Tool, op: Finishi
         if not op.allow_undercut:
             return OpPath(Point(0.0, 0.0), [], side, issues)
     controller = op.comp == "controller"
-    try:
-        path = prof if controller else p_path(prof, nt)
+    try:  # gouge check runs in both modes: the controller would alarm at the machine otherwise
+        pp = p_path(prof, nt)
     except GeometryError as ex:
-        return OpPath(Point(0.0, 0.0), [], side,
-                      issues + [Issue("error", "GOUGE", "Радиус пластины не позволяет обработать контур: %s" % ex)])
+        return _fail(side, issues, "GOUGE", "Радиус пластины не позволяет обработать контур: %s" % ex)
+    path = prof if controller else pp
     obstacle = path
-    if not controller and op.range is not None:
-        try:  # neighbours outside the range still block a tangent lead
-            obstacle = p_path(normalize(closed_profile(profile, blank, side), side), nt)
-        except GeometryError:
-            pass
-    elif controller and op.range is not None:
-        obstacle = normalize(closed_profile(profile, blank, side), side)
+    if op.range is not None:  # neighbours outside the range still block a lead
+        obstacle = full
+        if not controller:
+            try:
+                obstacle = p_path(full, nt)
+            except GeometryError:
+                obstacle = pp
     length = max(safe.lead_len, tool.nose_radius + 0.1)
-    a, b = _lead(path, obstacle, length, True), _lead(path, obstacle, length, False)
+    # shortcut: with a P-path range the neighbours' trimmed joins differ from the range start by up to r; ignore that zone
+    tol = tool.nose_radius if (op.range is not None and not controller) else 1e-6
+    a, b = _lead(path, obstacle, length, True, tol), _lead(path, obstacle, length, False, tol)
+    if a is None or b is None:
+        return _fail(side, issues, "LEAD", "Не удаётся построить безопасный подвод или отвод к контуру")
     seq = _moves(path, op.cut.feed, controller, a, b)
-    for _ in range(op.passes - 1):
-        xs = max(a.x, b.x)  # shortcut: rapid return over the part at the lead-out height, check on a real machine
-        seq += [Move("rapid", Point(b.z, xs)), Move("rapid", Point(a.z, xs)), Move("rapid", a)]
-        seq += _moves(path, op.cut.feed, controller, a, b)
+    if op.passes > 1:
+        cr = safe.clear_radial if op.safe.clear_radial is None else op.safe.clear_radial
+        xs = max([a.x, b.x] + [q.x for e in obstacle for q in (e.a, e.b)])
+        if side == "outer":
+            xs = max(xs, blank.diameter / 2 + cr)
+        up = [Line(a, Point(a.z, xs)), Line(b, Point(b.z, xs))]
+        if _blocked(up[0], obstacle, a) or _blocked(up[1], obstacle, b):
+            return _fail(side, issues, "LEAD", "Не удаётся построить безопасный возврат для повторного прохода")
+        for _ in range(op.passes - 1):
+            seq += [Move("rapid", Point(b.z, xs)), Move("rapid", Point(a.z, xs)), Move("rapid", a)]
+            seq += _moves(path, op.cut.feed, controller, a, b)
     if side == "inner":
         m = lambda q: None if q is None else Point(q.z, -q.x)
         seq = [Move(v.kind, m(v.end), v.feed, m(v.center), (not v.cw) if v.kind == "arc" else v.cw,
