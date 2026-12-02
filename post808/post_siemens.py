@@ -18,6 +18,10 @@ _RU = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "
        "э": "e", "ю": "yu", "я": "ya"}
 
 
+def _oneline(s: str) -> str:
+    return s.replace(chr(13), " ").replace(chr(10), " ")
+
+
 def fmt(v: float) -> str:
     s = ("%.3f" % round(v, 3)).rstrip("0").rstrip(".")
     return "0" if s in ("-0", "") else s
@@ -74,7 +78,7 @@ class _Writer:
         g = {"rapid": "G0", "line": "G1"}.get(mv.kind) or ("G2" if mv.cw else "G3")
         both = self.fresh or mv.comp is not None
         words = []
-        if g != self.g:
+        if g != self.g or mv.comp is not None:
             words.append(g)
             self.g = g
         if mv.comp is not None:
@@ -107,7 +111,7 @@ def _op_path(project: Project, op, profile, tool) -> OpPath:
 
 def render_program(project: Project, today: Optional[date] = None) -> BuildResult:
     st, out = project.settings, project.settings.output
-    txt = ascii_comment if out.ascii_comments else (lambda s: s)
+    txt = ascii_comment if out.ascii_comments else _oneline
     chg = change_point(st.safe)
     w = _Writer(chg)
     issues: List[Issue] = []

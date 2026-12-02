@@ -125,3 +125,23 @@ def test_missing_tool_is_error_not_crash():
     p.operations[0].tool_t = 9
     res = render_program(p, today=DAY)
     assert not res.ok and any(i.level == "error" for i in res.issues)
+
+
+def test_comp_blocks_carry_explicit_g():
+    p = expanded_project()
+    p.operations[2].comp = "controller"
+    p.operations.append(p.operations[2])
+    comp_lines = [l for l in _text(p).splitlines() if re.search(r"G4[012]", l) and "G18" not in l]
+    assert len(comp_lines) >= 4
+    for l in comp_lines:
+        assert re.search(r"\bG[01]\b", l) and " X" in l and " Z" in l, l
+
+
+def test_user_text_cannot_make_blocks():
+    for ascii_on in (True, False):
+        p = expanded_project()
+        p.settings.output.ascii_comments = ascii_on
+        p.name, p.tools[1].comment = "a\nG1 X1", "c\r\nM30"
+        lines = _text(p).splitlines()
+        assert "; PROGRAM a G1 X1" in lines and "; T2 D1 OUTER R0.4 POS3 c  M30" in lines
+        assert not any(re.match(r"(G1 X1|M30)$", l) for l in lines[:-1])
