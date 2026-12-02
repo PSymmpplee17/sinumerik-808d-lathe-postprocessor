@@ -244,7 +244,10 @@ def roughing_path(profile: List[Element], blank: Blank, tool: Tool, op: Roughing
     x_top = blank.diameter / 2 if side == "outer" else -blank.bore_diameter / 2
     z_start = blank.face_allowance + ca
     first = path[0].a
-    pts = [q for e in path for q in [e.a, e.b] + [point_at(e, length(e) * k / 16) for k in range(1, 16)]
+    f = b[0]
+    face = len(b) > 1 and isinstance(f, Line) and abs(f.b.z - f.a.z) < EPS and f.b.x > f.a.x
+    floor_src = _range_slice(path, b, nt, 1, len(b) - 1) if face and path is not b else path  # R17: skip leading face and its join arc
+    pts = [q for e in floor_src for q in [e.a, e.b] + [point_at(e, length(e) * k / 16) for k in range(1, 16)]
            if q.z <= first.z - 0.001]
     x_floor = min((q.x for q in pts), default=x_top)
     if x_top - x_floor <= EPS:

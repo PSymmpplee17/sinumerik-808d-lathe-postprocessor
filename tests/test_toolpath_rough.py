@@ -91,3 +91,28 @@ def test_inner_roughing_mirrors_outer():
     assert lv[0] > 10 and lv == sorted(lv) and lv[1] - lv[0] == approx(lv[2] - lv[1])
     assert all(b.end.x < a.end.x for a, b in zip(cuts, [m for m in op.moves if m.kind == "line"][1:8:2]))  # retract goes inward
     assert op.start == approx(Point(3.0, 8.0)) and not op.issues
+
+
+FACED = [Line(Point(0, 0), Point(0, 10))] + STEPPED
+
+
+def test_roughing_leading_face_levels_and_no_air_pass():
+    op = _rough(FACED, depth=2.0, allow_x=0.3, allow_z=0.1)
+    passes = [m for m in op.moves if m.kind == "line" and m.end.z == approx(-19.9)]
+    assert [m.end.x for m in passes][:3] == approx([14.1, 12.2, 10.3])
+    last_rapid = max(k for k, m in enumerate(op.moves) if m.kind == "rapid")
+    assert all(m.end.z <= 1e-9 for m in op.moves[:last_rapid] if m.kind == "line")
+
+
+def test_roughing_leading_face_every_rapid_in_air():
+    op = _rough(FACED, depth=2.0, allow_x=0.3, allow_z=0.1)
+    obstacle = [translate(e, 0.1, 0.3) for e in closed_profile(FACED, Blank(32, 60, 1.0), "outer")]
+    cur, n = op.start, 0
+    for m in op.moves:
+        if m.kind == "rapid":
+            for i in range(0, 41):
+                q = Point(cur.z + (m.end.z - cur.z) * i / 40, cur.x + (m.end.x - cur.x) * i / 40)
+                assert not _in_material(q, obstacle)
+            n += 1
+        cur = m.end
+    assert n >= 4
