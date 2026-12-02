@@ -11,3 +11,14 @@ def sample_project() -> Project:
     ops = [Facing(1, CutData(0.15, vc=180)), Roughing(1, CutData(0.25, vc=200)),
            Finishing(2, CutData(0.1, vc=220))]
     return Project("test", "PART1", Blank(32, 60), contour, tools, ops, Settings())
+
+
+def expanded_project() -> Project:
+    """sample_project with every Roughing/Finishing in expanded output and computed compensation."""
+    p = sample_project()
+    for op in p.operations:
+        if op.kind in ("roughing", "finishing"):
+            op.output = "expanded"
+        if op.kind == "finishing":
+            op.comp = "computed"
+    return p
