@@ -20,6 +20,12 @@ def _fmt(v: float) -> str:
     return fmt(v)
 
 
+def _cr_word(e: Arc) -> str:
+    from .post_siemens import cr_word  # lazy: post_siemens imports this module
+
+    return cr_word(e)
+
+
 def _err(msg: str) -> Issue:
     return Issue("error", "CYCLE_CONTOUR", msg + _HINT)
 
@@ -83,7 +89,7 @@ def contour_section(label: str, profile: List[Element]) -> List[str]:
         words += ["Z" + nz] if nz != z else []
         words += ["X" + nx] if nx != x else []
         if isinstance(e, Arc):
-            words.append("CR=" + _fmt(-radius(e) if sweep(e) > TAU / 2 + EPS else radius(e)))
+            words.append(_cr_word(e))
         g, z, x = ng, nz, nx
         out.append(" ".join(words))
     return out + [label + "_E:"]

@@ -117,9 +117,17 @@ def _arc(el: ArcEl, cur: Point, k: float, i: int) -> Arc:
     if hypot(end.z - cur.z, end.x - cur.x) < EPS:
         raise ContourError(i, "Нулевая длина дуги")
     if el.cz is not None or el.cx is not None:
+        if el.radius is not None:
+            raise ContourError(i, "Задайте либо радиус, либо центр")
         c = Point(_val(el.cz, cur.z, 1.0, i), _val(el.cx, cur.x, k, i))
         if abs(hypot(c.z - cur.z, c.x - cur.x) - hypot(c.z - end.z, c.x - end.x)) > CENTER_TOL:
             raise ContourError(i, "Центр не равноудалён от начала и конца дуги")
+        # snap onto the perpendicular bisector (closest point) so start and end are exactly equidistant
+        d = hypot(end.z - cur.z, end.x - cur.x)
+        nz, nx = -(end.x - cur.x) / d, (end.z - cur.z) / d
+        mz, mx = (cur.z + end.z) / 2, (cur.x + end.x) / 2
+        t = (c.z - mz) * nz + (c.x - mx) * nx
+        c = Point(mz + t * nz, mx + t * nx)
         arc = Arc(cur, end, c, el.cw)
     elif el.radius is not None:
         if not isfinite(el.radius) or el.radius <= 0:

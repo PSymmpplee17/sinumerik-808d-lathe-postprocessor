@@ -60,10 +60,6 @@ def check_program_text(text: str) -> List[Issue]:
         dup = sorted({a for a in addr if a not in ("G", "M") and addr.count(a) > 1})
         if dup:
             err("DUP_ADDRESS", "Повтор адреса в кадре: %s" % ", ".join(dup))
-        if after_m30:
-            if gs & {"G41", "G42"}:
-                err("COMP_IN_CONTOUR", "G41/G42 в секции контура недопустимы")
-            continue
         axes = {w[0] for w in words if re.fullmatch(r"[XZ]-?[\d.]+", w)}
         motion = gs & {"G0", "G1", "G2", "G3"}
         for m in motion:
@@ -76,6 +72,10 @@ def check_program_text(text: str) -> List[Issue]:
                 if hypot(end[0] - pos[0], (end[1] - pos[1]) / 2) > 2 * abs(crw[0]) + 1e-9:
                     err("ARC_CR", "Хорда дуги длиннее 2·|CR|: стойка может выдать аварию")
             pos = end if None not in end else None
+        if after_m30:  # contour sections: only the arc chord (R21) is checked, as in the main program
+            if gs & {"G41", "G42"}:
+                err("COMP_IN_CONTOUR", "G41/G42 в секции контура недопустимы")
+            continue
         if gs & {"G41", "G42"} or (("G40" in gs) and (axes or motion)):
             if not (motion in ({"G0"}, {"G1"}) and axes == {"X", "Z"}):
                 err("COMP_NOT_LINEAR", "G40/G41/G42 допустимы только в кадре G0/G1 с обеими осями X и Z")

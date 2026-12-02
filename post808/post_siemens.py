@@ -61,6 +61,14 @@ class BuildResult:
         return not any(i.level == "error" for i in self.issues)
 
 
+def cr_word(arc: Arc) -> str:
+    """CR= word. R21: the controller sees the ROUNDED start/end, so CR must cover their chord; round CR up, never down."""
+    w = lambda p: Point(float(fmt(p.z)), float(fmt(2 * p.x)) / 2)  # noqa: E731
+    a, b = w(arc.a), w(arc.b)
+    cr = ceil(max(radius(arc), hypot(b.z - a.z, b.x - a.x) / 2) * 1000 - 1e-7) / 1000
+    return "CR=" + fmt(-cr if sweep(arc) > TAU / 2 + EPS else cr)
+
+
 class _Writer:
     """Collects blocks and tracks modal state so only changes are written."""
 
@@ -76,12 +84,23 @@ class _Writer:
         self.fresh = True  # both axes on the next motion
         self.owners: List[int] = []
         self.op = -1
+        self.written: Optional[Tuple[str, str]] = (fmt(2 * start.x), fmt(start.z))  # last written (X, Z); None: unknown
+        self.errors: List[str] = []
 
     def block(self, words: str) -> None:
         self.lines.append(words)
 
     def move(self, mv: Move) -> None:
         g = {"rapid": "G0", "line": "G1"}.get(mv.kind) or ("G2" if mv.cw else "G3")
+        end = (fmt(2 * mv.end.x), fmt(mv.end.z))
+        if end == self.written and not self.fresh and mv.comp is None:  # rounds to the position already written
+            if mv.kind != "arc":
+                return
+            arc = Arc(self.pos, mv.end, mv.center, mv.cw)
+            if radius(arc) * sweep(arc) >= 0.002:
+                self.errors.append("дуга R%s начинается и заканчивается в одной точке после округления до 0.001: "
+                                   "измените контур или радиус" % fmt(radius(arc)))
+            return
         both = self.fresh or mv.comp is not None
         words = []
         if g != self.g or mv.comp is not None:
@@ -95,14 +114,9 @@ class _Writer:
             words.append("X" + x)
         if both or z != self.z:
             words.append("Z" + z)
-        self.x, self.z, self.fresh = x, z, False
+        self.x, self.z, self.fresh, self.written = x, z, False, end
         if mv.kind == "arc":
-            arc = Arc(self.pos, mv.end, mv.center, mv.cw)
-            # R21: the controller sees the ROUNDED start/end, so CR must cover their chord; round CR up, never down
-            w = lambda p: Point(float(fmt(p.z)), float(fmt(2 * p.x)) / 2)  # noqa: E731
-            a, b = w(self.pos), w(mv.end)
-            cr = ceil(max(radius(arc), hypot(b.z - a.z, b.x - a.x) / 2) * 1000 - 1e-7) / 1000
-            words.append("CR=" + fmt(-cr if sweep(arc) > TAU / 2 + EPS else cr))
+            words.append(cr_word(Arc(self.pos, mv.end, mv.center, mv.cw)))
         if mv.kind != "rapid" and mv.feed is not None and fmt(mv.feed) != self.f:
             self.f = fmt(mv.feed)
             words.append("F" + self.f)
@@ -162,6 +176,7 @@ def _cycle_op(project, op, n, profile, tool, spindle, w, issues, warnings, previ
     for mv in approach_moves(w.pos, start, op.side, blank, st.safe, op.safe, op.cut.feed):
         w.move(mv)
     w.block(cycle95_call(known, op))
+    w.f, w.written = None, None  # the cycle sets its own feeds: the next feed move must write F again
     # the cycle ends at its own start point, so the tool position is unknown: write explicit words (R19)
     w.g, w.x = None, None
     mvs = retract_moves(w.pos, op.side, blank, st.safe, op.safe)
@@ -269,4 +284,5 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
         bad = str(e)
     if bad:
         found.append(Issue("error", "SELF_CHECK", "Самопроверка программы не прошла: %s" % bad))
+    found += [Issue("error", "SELF_CHECK", "Запись программы: %s" % m) for m in w.errors]
     return BuildResult(text, issues + warnings + found, previews, w.moves, w.owners)

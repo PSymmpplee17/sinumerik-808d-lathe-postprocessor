@@ -297,3 +297,77 @@ def test_b5_cli_oserror_without_strerror(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(m, "load_project", boom)
     assert m.main(["build", "x.json"]) == 2
     assert "sporadic failure" in capsys.readouterr().out
+
+
+# ---------- C: output consistency ----------
+def test_c1_f_rewritten_after_cycle95():
+    p = build()
+    p.operations[0].cut.feed = 0.15
+    p.operations[2].cut.feed = 0.15
+    p.operations[2].output, p.operations[2].comp = "expanded", "computed"  # facing(expanded) F0.15, cycle roughing, finishing F0.15
+    text = render(p).text
+    assert text.count("F0.15") >= 2 and "CYCLE95" in text
+
+
+def test_c2_writer_skips_zero_length_and_flags_closed_arc():
+    from post808.geometry import Arc, radius, sweep
+    from post808.post_siemens import _Writer
+    w = _Writer(Point(5, 10))
+    w.fresh = False
+    w.move(Move("line", Point(5.0001, 10.00002), 0.1))
+    w.move(Move("rapid", Point(5.0002, 10.00001)))
+    assert w.lines == [] and len(w.moves) == 0 and not w.errors
+    tiny = Arc(Point(5, 10), Point(5.0004, 10), Point(5.0002, 10.0002), False)
+    big = [cw for cw in (False, True) if radius(Arc(Point(5, 10), Point(5.0004, 10), Point(5.0002, 10.5), cw)) * sweep(
+        Arc(Point(5, 10), Point(5.0004, 10), Point(5.0002, 10.5), cw)) > 1]
+    w.move(Move("arc", tiny.b, 0.1, tiny.c, False))  # a speck: skipped silently
+    assert w.lines == [] and not w.errors
+    w.move(Move("arc", Point(5.0004, 10), 0.1, Point(5.0002, 10.5), big[0]))  # a whole circle: refuse
+    assert w.lines == [] and w.errors and "R0.5" in w.errors[0]
+
+
+def test_c2_near_tangent_join_has_no_empty_blocks():
+    c = Contour(0, 0, [LineEl(x=C(20)), LineEl(z=C(-20), after=Transition("round", 2)), LineEl(x=C(30)), LineEl(z=C(-35))])
+    p = build(contour=c, blank=Blank(40, 60))
+    for op in p.operations[1:]:
+        op.output = "expanded"
+    res = render(p)
+    assert all(l.split(" ", 1)[-1].strip() != "" for l in res.text.splitlines() if l.startswith("N"))
+
+
+def test_c3_contour_section_cr_rounded_up_and_checked():
+    from post808.checks import check_program_text
+    from post808.cycles import contour_section
+    from post808.geometry import Arc
+    a, b = Point(0, 5), Point(0, 8.0003)
+    sec = contour_section("CON1", [Arc(a, b, Point(0, 6.50015), True)])
+    assert any(l.endswith("CR=1.501") for l in sec), sec
+    bad = "M30\nCON1:\nG0 Z0 X10\nG3 Z0 X16.001 CR=1.5\nCON1_E:\n"
+    assert "ARC_CR" in [i.code for i in check_program_text(bad)]
+    assert "ARC_CR" not in [i.code for i in check_program_text(bad.replace("CR=1.5", "CR=1.501"))]
+
+
+def test_c4_compare_detects_minor_major_swap():
+    from post808.backplot import compare_moves, parse_program
+    from post808.geometry import arc_from_radius
+    a, b = Point(0, 10), Point(-3, 13)
+    parsed = parse_program("G0 X20 Z0\nG3 X26 Z-3 CR=3\nM30\n")
+    ok, swapped = (arc_from_radius(a, b, 3, False, large) for large in (False, True))
+    assert compare_moves(parsed, [Move("rapid", a), Move("arc", b, 0.1, ok.c, False)]) is None
+    assert "центр" in compare_moves(parsed, [Move("rapid", a), Move("arc", b, 0.1, swapped.c, False)])
+
+
+def test_c5_arc_by_centre_snapped_and_radius_xor_centre():
+    from post808.contour import ArcEl, ContourError, resolve
+    from post808.geometry import radius
+    c = Contour(0, 10, [ArcEl(cw=False, z=C(-3), x=C(16), cz=C(0.001), cx=C(16.004))], x_mode="diameter")
+    arc = resolve(c)[0]
+    assert abs(((arc.a.z - arc.c.z) ** 2 + (arc.a.x - arc.c.x) ** 2) ** 0.5 - ((arc.b.z - arc.c.z) ** 2 + (arc.b.x - arc.c.x) ** 2) ** 0.5) < 1e-12
+    both = Contour(0, 10, [ArcEl(cw=False, z=C(-3), x=C(16), cz=C(0), cx=C(16), radius=3)])
+    with pytest.raises(ContourError, match="радиус, либо центр"):
+        resolve(both)
+
+
+def test_c6_shadow_chord_tolerance():
+    from post808 import shadow
+    assert shadow.CHORD <= 0.001

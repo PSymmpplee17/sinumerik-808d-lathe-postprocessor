@@ -12,7 +12,7 @@ from .tools import Tool, descend_limit_deg
 
 TAU = 2 * pi
 TOL = 1e-7
-CHORD = 0.01  # max chordal error when arcs become a polyline, mm
+CHORD = 0.001  # max chordal error when arcs become a polyline, mm
 
 
 def _clear(profile: List[Element], lim: float) -> bool:

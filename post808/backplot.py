@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import re
-from math import hypot
+from math import hypot, pi
 from dataclasses import dataclass
 from typing import List, Optional
 
-from .geometry import GeometryError, Point, arc_from_radius
+from .geometry import Arc, GeometryError, Point, arc_from_radius, sweep
 
 
 @dataclass
@@ -98,4 +98,9 @@ def compare_moves(parsed: List[ParsedMove], moves, tol: float = 0.002) -> Option
             rm = hypot(m.end.z - m.center.z, m.end.x - m.center.x)
             if p.cw != m.cw or abs(rp - rm) > tol:
                 return "дуга %d (строка %d) отличается от расчёта" % (k, p.line)
+            if k > 1 and abs(sweep(Arc(moves[k - 2].end, m.end, m.center, m.cw)) - pi) > 0.05:
+                # minor/major swap: the parsed centre must be nearer to the expected one than to its mirror image
+                alt = Point(moves[k - 2].end.z + m.end.z - m.center.z, moves[k - 2].end.x + m.end.x - m.center.x)
+                if hypot(p.center.z - alt.z, p.center.x - alt.x) < hypot(p.center.z - m.center.z, p.center.x - m.center.x):
+                    return "дуга %d (строка %d): центр дуги не совпадает с расчётом (малая/большая дуга перепутаны)" % (k, p.line)
     return None
