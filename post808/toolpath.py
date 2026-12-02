@@ -121,7 +121,8 @@ def _range_slice(fullp: List[Element], full: List[Element], nt: Tool, i: int, j:
         el = fullp[ptr]
         ptr += 1
         join = None
-        if k < len(full) - 1 and ptr < len(fullp) and isinstance(fullp[ptr], Arc)                 and hypot(fullp[ptr].c.z - full[k].b.z - dz, fullp[ptr].c.x - full[k].b.x - dx) < 1e-6:
+        if k < len(full) - 1 and ptr < len(fullp) and isinstance(fullp[ptr], Arc) \
+                and hypot(fullp[ptr].c.z - full[k].b.z - dz, fullp[ptr].c.x - full[k].b.x - dx) < 1e-6:
             join = fullp[ptr]
             ptr += 1
         if i <= k <= j:
@@ -155,23 +156,23 @@ def finishing_path(profile: List[Element], blank: Blank, tool: Tool, op: Finishi
                             + ("; обработка по достижимому профилю" if op.allow_undercut else "")))
         if not op.allow_undercut:
             return OpPath(Point(0.0, 0.0), [], side, issues)
+        if op.range is not None:  # shortcut: range indices cannot map onto a reshaped reachable profile, stage 3
+            return _fail(side, [], "BAD_PARAM", "Участок контура вместе с «допускаю недорез» пока не поддерживается: "
+                         "уберите участок или выберите другой резец")
     controller = op.comp == "controller"
-    try:  # gouge check runs in both modes: the controller would alarm at the machine otherwise
-        pp = p_path(prof, nt)
+    # P-path check runs in both modes (the controller would alarm at the machine); with a range, the range
+    # plus one neighbour each side, so the joins at the range ends are exact.
+    lo, hi = (0, len(full)) if op.range is None else (max(op.range[0] - 1, 0), min(op.range[1] + 2, len(full)))
+    ext = prof if op.range is None else full[lo:hi]
+    try:
+        ext_p = p_path(ext, nt)
     except GeometryError as ex:
         return _fail(side, issues, "GOUGE", "Радиус пластины не позволяет обработать контур: %s" % ex)
-    path = prof if controller else pp
-    obstacle = path
-    if op.range is not None:  # neighbours outside the range still block a lead
-        obstacle = full
-        if not controller:
-            try:  # the range path is the slice of the full P-path, so its ends lie on the obstacle
-                fullp = p_path(full, nt)
-                obstacle = fullp
-                if not changed:
-                    path = _range_slice(fullp, full, nt, op.range[0], op.range[1])
-            except GeometryError:
-                obstacle = pp
+    if op.range is None:
+        path, obstacle = (prof if controller else ext_p), (prof if controller else ext_p)
+    else:
+        path = prof if controller else _range_slice(ext_p, ext, nt, op.range[0] - lo, op.range[1] - lo)
+        obstacle = full if controller else ext_p
     length = max(safe.lead_len, tool.nose_radius + 0.1)
     a, b = _lead(path, obstacle, length, True), _lead(path, obstacle, length, False)
     if a is None or b is None:

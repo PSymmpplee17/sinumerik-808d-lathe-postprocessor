@@ -159,3 +159,28 @@ def test_computed_range_is_slice_of_full_p_path():
                 assert op.moves[-2].end.z == approx(fullp[0].b.z) and op.moves[-2].end.x == approx(10.0)
             else:
                 assert op.moves[0].end == approx(fullp[1].a)
+
+
+def _ridge_tight():
+    from post808.geometry import Arc
+    return RIDGE[:3] + [Line(Point(-15, 10), Point(-25, 10)),
+                        Arc(Point(-25, 10), Point(-25.5, 10.5), Point(-25, 10.5), True),
+                        Line(Point(-25.5, 10.5), Point(-30, 10.5))]
+
+
+def test_computed_range_ignores_gouge_elsewhere_but_not_at_boundary():
+    from post808.offset import p_path
+    prof = _ridge_tight()
+    blank = Blank(21, 60)
+    op = _fin(prof, blank=blank, range=(0, 0), comp="computed")
+    assert not op.issues
+    ext = p_path(prof[0:2], T3)
+    assert op.moves[-2].end == approx(ext[0].b) and op.moves[-2].end.z == approx(-5.52, abs=0.01)
+    assert all(_above(m.end, ext) for m in op.moves)
+    adj = _fin(prof, blank=blank, range=(3, 3), comp="computed")
+    assert adj.moves == [] and [i.code for i in adj.issues] == ["GOUGE"]
+
+
+def test_range_with_allowed_undercut_is_rejected():
+    op = _fin(VGROOVE, tool=CNMG, allow_undercut=True, range=(0, 2))
+    assert op.moves == [] and [i.code for i in op.issues] == ["BAD_PARAM"]
