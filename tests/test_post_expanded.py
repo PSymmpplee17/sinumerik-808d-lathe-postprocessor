@@ -102,11 +102,6 @@ def test_f_modal_and_not_on_rapid():
     assert all(a != b for a, b in zip(fs, fs[1:]))
 
 
-def test_cycle_not_implemented():
-    res = render_program(sample_project(), today=DAY)
-    assert not res.ok and any(i.code == "NOT_IMPLEMENTED" for i in res.issues)
-
-
 def test_moves_and_previews():
     res = render_program(expanded_project(), today=DAY)
     assert len(res.previews) == 3 and res.moves[0].kind == "rapid"

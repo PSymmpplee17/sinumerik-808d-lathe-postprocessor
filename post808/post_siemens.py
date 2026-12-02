@@ -3,14 +3,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import date
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .contour import ContourError, resolve
-from .geometry import EPS, Arc, Point, TAU, radius, sweep
+from .cycles import contour_section, cycle95_call, validate_cycle95_contour
+from .geometry import EPS, Arc, Element, Point, TAU, radius, sweep
 from .issues import Issue
 from .model import Facing, Project, find_tool
-from .safe_moves import approach_moves, change_point, retract_moves
-from .toolpath import Move, OpPath, facing_path, finishing_path, roughing_path
+from .safe_moves import _clear, approach_moves, change_point, retract_moves
+from .toolpath import Move, OpPath, closed_profile, facing_path, finishing_path, roughing_path
 
 _RU = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i",
        "й": "j", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t",
@@ -109,6 +110,44 @@ def _op_path(project: Project, op, profile, tool) -> OpPath:
     return fn(profile, project.blank, tool, op, project.settings.safe)
 
 
+def _cycle_op(project, op, n, profile, tool, spindle, w, issues, previews, sections, label) -> None:
+    """Controller-cycle output: approach, CYCLE95 call, retract; the contour goes after M30 (labels shared by profile)."""
+    st, blank = project.settings, project.blank
+    if op.side == "inner" and blank.bore_diameter <= 0:
+        issues.append(Issue("error", "NO_BORE", "Операция %d: для внутренней обработки задайте диаметр отверстия" % n))
+        return
+    closed = closed_profile(profile, blank, op.side) if profile else []
+    errs = validate_cycle95_contour(closed, op.side, tool)
+    if errs:
+        issues.extend(Issue(e.level, e.code, "Операция %d: %s" % (n, e.message)) for e in errs)
+        return
+    cr, ca = _clear(st.safe, op.safe)
+    x = blank.diameter / 2 + cr if op.side == "outer" else blank.bore_diameter / 2 - cr
+    start = Point(blank.face_allowance + ca, x)
+    # preview only: the controller computes the passes itself; a failing path is just not drawn
+    pv = replace(op, comp="computed") if op.kind == "finishing" else op
+    path = _op_path(project, pv, profile, tool)
+    if not any(i.level == "error" for i in path.issues) and path.moves:
+        previews.append(Preview(n - 1, path, True))
+    known = next((k for k, (c, _) in sections.items() if c == closed), None)
+    if known is None:
+        known = "CON%d" % (len(sections) + 1)
+        sections[known] = (closed, contour_section(known, closed))
+    w.lines.append(label)
+    w.block("T%d D%d" % (op.tool_t, op.tool_d))
+    if st.output.m6:
+        w.block("M6")
+    w.block(spindle)
+    if op.cut.coolant:
+        w.block("M8")
+    w.fresh = True
+    for mv in approach_moves(w.pos, start, op.side, blank, st.safe, op.safe, op.cut.feed):
+        w.move(mv)
+    w.block(cycle95_call(known, op))
+    for mv in retract_moves(w.pos, op.side, blank, st.safe, op.safe):
+        w.move(replace(mv, feed=op.cut.feed) if mv.kind == "line" else mv)  # F may not be set yet in cycle mode
+
+
 def render_program(project: Project, today: Optional[date] = None) -> BuildResult:
     st, out = project.settings, project.settings.output
     txt = ascii_comment if out.ascii_comments else _oneline
@@ -122,6 +161,7 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
     w.block("G0 X%s Z%s" % (fmt(2 * chg.x), fmt(chg.z)))
     w.moves.append(Move("rapid", chg))
     w.fresh = False  # the initial G0 wrote both axes
+    sections: Dict[str, Tuple[List[Element], List[str]]] = {}  # label -> (closed profile, lines)
     profile = None
     try:
         profile = resolve(project.contour)
@@ -129,9 +169,6 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
         issues.append(Issue("error", "CONTOUR", "Контур: %s" % e))
     for n, op in enumerate(project.operations, 1):
         label = "; --- OP %d: %s" % (n, op.kind)
-        if getattr(op, "output", "expanded") == "cycle":
-            issues.append(Issue("error", "NOT_IMPLEMENTED", "Операция %d: вывод циклом пока не поддерживается" % n))
-            continue
         if profile is None:
             continue
         try:
@@ -146,6 +183,9 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
             spindle = "G97 S%d %s" % (op.cut.rpm, op.cut.spindle_dir)
         else:
             issues.append(Issue("error", "SPEED", "Операция %d: задайте Vc или обороты не выше %d об/мин" % (n, lim)))
+            continue
+        if getattr(op, "output", "expanded") == "cycle":
+            _cycle_op(project, op, n, profile, tool, spindle, w, issues, previews, sections, label)
             continue
         path = _op_path(project, op, profile, tool)
         for i in path.issues:
@@ -169,6 +209,7 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
             w.move(replace(mv, comp="G40") if k == 0 and w.comp else mv)
     w.block("M5 M9")
     w.block("M30")
+    tail = [l for _, lines in sections.values() for l in lines]
     head = ["; PROGRAM %s" % txt(project.name), "; PART %s" % txt(project.part), "; DATE %s" % (today or date.today()),
             "; BLANK D%s L%s FACE %s" % (fmt(project.blank.diameter), fmt(project.blank.length), fmt(project.blank.face_allowance))]
     for t in project.tools:
@@ -182,5 +223,5 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
         else:
             k += 1
             body.append(("N%d " % (k * out.block_step) if out.block_numbers else "") + l)
-    text = out.eol.join(head + body) + out.eol
+    text = out.eol.join(head + body + tail) + out.eol
     return BuildResult(text, issues + warnings, previews, w.moves)
