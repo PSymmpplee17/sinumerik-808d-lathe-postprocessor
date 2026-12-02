@@ -50,15 +50,22 @@ def _no_z_feed_through_part(res, x_min, x_max):
 
 @pytest.mark.parametrize("mode", ["controller", "computed"])
 def test_c1_inner_approach_is_radial_and_ok(mode):
+    if mode == "controller":
+        assert "BAD_PARAM" in codes(invariant(_c1_inner(mode), False), "error")  # R28 guard
+        return
     res = invariant(_c1_inner(mode), True)
     assert "RAPID_IN_PART" not in codes(res)
     _no_z_feed_through_part(res, 10.0, 100.0)
 
 
 def test_c1_outer_approach_is_radial_and_ok():
-    res = invariant(_c1_outer("controller"), True)
-    _no_z_feed_through_part(res, 11.0, 21.9)
-    assert any(m.kind == "line" and m.pos and m.end.x < 20 for m in res.moves)
+    res = invariant(_c1_outer("controller"), False)  # R28 guard refuses range + controller comp
+    assert "BAD_PARAM" in codes(res, "error")
+
+
+def test_r28_range_finishing_with_controller_comp_refused():
+    op = finishing_path(STEPPED, Blank(32, 60), T3, Finishing(1, CUT, range=(2, 2), comp="controller"), SafeSettings())
+    assert op.moves == [] and [(i.level, i.code) for i in op.issues] == [("error", "BAD_PARAM")]
 
 
 def test_approach_not_free_goes_around_at_clear_radius():
@@ -104,7 +111,7 @@ def test_a2_check_includes_nose_radius_and_stock_beyond_end():
 
 
 # ---------- A3: lead beyond the profile end ----------
-@pytest.mark.parametrize("mode", ["controller", "computed"])
+@pytest.mark.parametrize("mode", ["computed"])
 @pytest.mark.parametrize("lead_len", [2.0, 5.0])
 def test_a3_range_ending_on_last_element_uses_normal_lead(mode, lead_len):
     op = finishing_path(STEPPED, Blank(32, 60), T3, Finishing(1, CUT, range=(2, 2), comp=mode),

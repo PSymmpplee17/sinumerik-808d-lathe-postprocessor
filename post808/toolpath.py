@@ -155,6 +155,9 @@ def finishing_path(profile: List[Element], blank: Blank, tool: Tool, op: Finishi
         i, j = op.range
         if not 0 <= i <= j < len(full):
             return _fail(side, [], "BAD_PARAM", "Диапазон элементов %s вне контура (элементов: %d)" % (list(op.range), len(full)))
+        if op.comp == "controller":  # R28: nose positions at G41/G42 engage/disengage are unchecked, stage 2
+            return _fail(side, [], "BAD_PARAM", "чистовая по участку контура с коррекцией в стойке пока не поддерживается — "
+                         "выберите пересчёт (comp: computed)")
         prof = full[i:j + 1]
     nt = normalize_tool(tool, side)
     prof, changed = reachable_profile(prof, nt, True)

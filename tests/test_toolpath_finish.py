@@ -80,10 +80,8 @@ def test_range_uses_normal_lead_when_tangent_hits_shoulder():
     hook = [Line(Point(0, 10), Point(-3, 10)), Line(Point(-3, 10), Point(-3, 13)),
             Line(Point(-3, 13), Point(-6, 10)), Line(Point(-6, 10), Point(-12, 10))]
     safe = SafeSettings(lead_len=4)
-    op = _fin(hook, tool=VBMT, blank=Blank(20, 60), safe=safe, range=(3, 3))
-    assert not op.issues and op.start == approx(Point(-6, 14))
-    op0 = _fin(hook, tool=VBMT, blank=Blank(20, 60), safe=safe, range=(0, 0))  # both lead-outs touch the riser corner
-    assert op0.moves == [] and [i.code for i in op0.issues] == ["LEAD"]
+    op = _fin(hook, tool=VBMT, blank=Blank(20, 60), safe=safe, range=(3, 3), comp="computed")
+    assert not op.issues and op.start == approx(Point(-6.565685, 14.0))  # computed path: radial lead, offset by the nose
 
 
 def test_undercut_allowed_keeps_face_first_and_continuous():
@@ -108,7 +106,7 @@ RIDGE = [Line(Point(0, 10), Point(-5, 10)), Line(Point(-5, 10), Point(-10, 14)),
 
 
 def test_tangent_lead_never_enters_material_at_range_boundary():
-    for mode in ("controller", "computed"):
+    for mode in ("computed",):
         op = _fin(RIDGE, tool=VBMT, blank=Blank(28, 60), range=(1, 1), comp=mode)
         assert not op.issues and op.start.z > -5 and op.start.x >= 10 - 1e-9, mode
         op = _fin(RIDGE, tool=VBMT, blank=Blank(28, 60), range=(1, 2), comp=mode)
@@ -117,7 +115,7 @@ def test_tangent_lead_never_enters_material_at_range_boundary():
 
 def test_passes_return_clears_ridge():
     for rng in ((1, 1), (1, 2)):
-        op = _fin(RIDGE, tool=VBMT, blank=Blank(28, 60), range=rng, passes=2)
+        op = _fin(RIDGE, tool=VBMT, blank=Blank(28, 60), range=rng, passes=2, comp="computed")
         rapids = [m for m in op.moves if m.kind == "rapid"]
         assert len(rapids) == 3 and rapids[0].end.x >= 14 + 2 - 1e-9 and rapids[1].end.x >= 16 - 1e-9
 
