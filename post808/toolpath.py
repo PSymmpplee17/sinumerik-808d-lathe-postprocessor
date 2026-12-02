@@ -228,8 +228,8 @@ def _first_over(path: List[Element], level: float, z_start: float) -> Optional[f
 
 def roughing_path(profile: List[Element], blank: Blank, tool: Tool, op: Roughing, safe: SafeSettings) -> OpPath:
     side = op.side
-    if op.depth <= 0 or op.retract < 0:
-        return _fail(side, [], "BAD_PARAM", "Глубина резания должна быть больше 0, отвод не меньше 0")
+    if op.depth <= 0 or op.retract <= 0:
+        return _fail(side, [], "BAD_PARAM", "Глубина резания и отвод должны быть больше 0")
     if not profile:
         return _fail(side, [], "BAD_PARAM", "Контур пуст: нечего обрабатывать")
     if side == "inner" and blank.bore_diameter <= 0:

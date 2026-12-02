@@ -10,7 +10,7 @@ from .contour import ContourError, resolve
 from .cycles import contour_section, cycle95_call, validate_cycle95_contour
 from .geometry import EPS, Arc, Element, Point, TAU, radius, sweep
 from .issues import Issue
-from .model import Facing, Project, find_tool
+from .model import Facing, Project, find_tool, nonfinite_fields
 from .safe_moves import _clear, approach_moves, change_point, retract_moves
 from .tools import EDGE_OFFSETS
 from .toolpath import Move, OpPath, closed_profile, facing_path, finishing_path, roughing_path
@@ -175,6 +175,10 @@ def _cycle_op(project, op, n, profile, tool, spindle, w, issues, warnings, previ
 
 
 def render_program(project: Project, today: Optional[date] = None) -> BuildResult:
+    bad = nonfinite_fields(project)  # NaN/inf make every comparison False and reach the program text
+    if bad:
+        return BuildResult("", [Issue("error", "BAD_PARAM", "Поле %s: число должно быть конечным (не NaN и не inf)" % f)
+                                for f in bad], [])
     st, out = project.settings, project.settings.output
     txt = ascii_comment if out.ascii_comments else _oneline
     chg = change_point(st.safe)

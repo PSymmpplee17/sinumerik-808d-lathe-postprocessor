@@ -140,6 +140,15 @@ def check_project(project: Project, previews: List[Preview], moves: Optional[Lis
     chg = change_point(st.safe)
     if chg.x < blank.diameter / 2 + st.safe.clear_radial:
         out.append(Issue("error", "CHANGE_POINT", "Точка смены инструмента ниже заготовки с зазором"))
+    if chg.z <= blank.face_allowance + st.safe.clear_axial:
+        out.append(Issue("error", "CHANGE_POINT", "Точка смены инструмента по Z должна быть дальше торца заготовки с зазором"))
+    if blank.diameter <= 0 or blank.length <= 0:
+        out.append(Issue("error", "BAD_PARAM", "Диаметр и длина заготовки должны быть больше нуля"))
+    seen: Set[Tuple[int, int]] = set()
+    for t in project.tools:
+        if (t.t, t.d) in seen:
+            out.append(Issue("error", "DUP_TOOL", "Инструмент T%d D%d задан в библиотеке дважды" % (t.t, t.d)))
+        seen.add((t.t, t.d))
     try:
         profile = resolve(project.contour)
     except ContourError:
@@ -149,6 +158,11 @@ def check_project(project: Project, previews: List[Preview], moves: Optional[Lis
             out.append(Issue("error", "BAD_PARAM", "Инструмент T%d D%d: код положения кромки %s вне 1–9" % (t.t, t.d, t.edge_pos)))
     if profile:
         pts = _poly(profile)
+        if max(p.x for p in pts) > blank.diameter / 2 + EPS:
+            out.append(Issue("error", "BLANK_TOO_SMALL", "Заготовка меньше детали: наибольший диаметр контура Ø%g, заготовка Ø%g"
+                             % (2 * max(p.x for p in pts), blank.diameter)))
+        if any(getattr(o, "side", "outer") == "inner" for o in project.operations) and                 blank.bore_diameter / 2 >= max(p.x for p in pts) - EPS:
+            out.append(Issue("error", "BORE_TOO_BIG", "Отверстие в заготовке не меньше внутреннего контура: нечего растачивать"))
         if min(p.z for p in pts) < -(blank.length - blank.face_allowance - 1):
             out.append(Issue("error", "BLANK_TOO_SHORT", "Заготовка короче детали: деталь плюс 1 мм должна поместиться "
                              "в длину заготовки за вычетом припуска на торец"))
@@ -176,6 +190,8 @@ def check_project(project: Project, previews: List[Preview], moves: Optional[Lis
             err("BAD_PARAM", "подача должна быть не меньше 0.001")
         if getattr(op, "depth", 1) <= 0:
             err("BAD_PARAM", "глубина резания должна быть больше нуля")
+        if op.kind == "roughing" and op.retract <= 0:
+            err("BAD_PARAM", "отвод (retract) должен быть больше нуля")
         if not op.safe.enabled:
             err("SAFE_OFF", "безопасные перемещения отключены — подвод и отход без защиты", "warning")
         try:

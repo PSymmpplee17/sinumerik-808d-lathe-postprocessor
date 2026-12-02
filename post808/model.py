@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Union
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
+from math import isfinite
+from typing import Any, Dict, List, Optional, Tuple, Union, get_type_hints
 
 from post808.contour import ArcEl, Contour, Coord, LineEl, Transition
 from post808.tools import Tool
@@ -173,7 +174,78 @@ def _operation(d: Dict[str, Any]) -> Operation:
     return cls(**d)
 
 
+def nonfinite_fields(obj: Any, path: str = "") -> List[str]:
+    """Paths of every NaN/inf number inside the dataclass tree (comparisons with NaN are always False)."""
+    if isinstance(obj, float):
+        return [] if isfinite(obj) else [path]
+    if isinstance(obj, (list, tuple)):
+        return [p for i, v in enumerate(obj) for p in nonfinite_fields(v, "%s[%d]" % (path, i))]
+    if is_dataclass(obj):
+        return [p for f in fields(obj) for p in nonfinite_fields(getattr(obj, f.name), (path + "." if path else "") + f.name)]
+    return []
+
+
+_ENUMS = {"side": ("outer", "inner"), "output": ("cycle", "expanded"), "comp": ("controller", "computed"),
+          "spindle_dir": ("M3", "M4"), "x_mode": ("diameter", "radius")}
+_KINDS = {"Tool": ("outer", "boring", "groove", "thread", "drill", "partoff"), "Transition": ("none", "chamfer", "round")}
+
+
+def _bad(path: str, what: str, v: Any):
+    raise ValueError("Поле %s: ожидалось %s, получено %r" % (path, what, v))
+
+
+def _check(v: Any, hint: Any, path: str) -> None:
+    """Strict JSON types: bool is not a number, an int field takes only ints, enums take only listed values."""
+    origin, args = getattr(hint, "__origin__", None), getattr(hint, "__args__", ())
+    if origin is Union:
+        if v is None and type(None) in args:
+            return
+        rest = [a for a in args if a is not type(None)]
+        if len(rest) == 1:
+            return _check(v, rest[0], path)
+        if not is_dataclass(v):
+            _bad(path, "объект", v)
+        return _check(v, type(v), path)
+    if origin in (list, List):
+        if not isinstance(v, list):
+            _bad(path, "список", v)
+        for i, x in enumerate(v):
+            _check(x, args[0], "%s[%d]" % (path, i))
+    elif origin in (tuple, Tuple):
+        if not isinstance(v, tuple) or len(v) != len(args):
+            _bad(path, "набор из %d чисел" % len(args), v)
+        for i, x in enumerate(v):
+            _check(x, args[i], "%s[%d]" % (path, i))
+    elif hint is bool:
+        if not isinstance(v, bool):
+            _bad(path, "true/false", v)
+    elif hint is int:
+        if not isinstance(v, int) or isinstance(v, bool):
+            _bad(path, "целое число", v)
+    elif hint is float:
+        if not isinstance(v, (int, float)) or isinstance(v, bool):
+            _bad(path, "число", v)
+    elif hint is str:
+        if not isinstance(v, str):
+            _bad(path, "строка", v)
+    elif is_dataclass(hint):
+        if not isinstance(v, hint):
+            _bad(path, "объект", v)
+        hints = get_type_hints(hint)
+        for f in fields(hint):
+            _check(getattr(v, f.name), hints[f.name], (path + "." if path else "") + f.name)
+            allowed = _KINDS.get(hint.__name__) if f.name == "kind" else _ENUMS.get(f.name)
+            if allowed and isinstance(getattr(v, f.name), str) and getattr(v, f.name) not in allowed:
+                _bad((path + "." if path else "") + f.name, "одно из %s" % ", ".join(allowed), getattr(v, f.name))
+
+
 def load_project(path) -> Project:
+    project = _load(path)
+    _check(project, Project, "")
+    return project
+
+
+def _load(path) -> Project:
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     c = d["contour"]

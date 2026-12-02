@@ -208,12 +208,6 @@ ODD = [
 
 
 XF = {  # confirmed implementation defects (see scenario-report.md)
-    "blank_smaller_than_part": "WRONG PART: blank D25 < part D36 builds ok=True, no issue",
-    "bore_larger_than_part_inner": "WRONG PART: bore D40 wider than the part D30 builds ok=True, air cutting",
-    "duplicate_tool_numbers": "WRONG PART: duplicate T1 D1 with different nose radius ok=True, first one silently wins",
-    "nan_feed": "CONTROLLER ALARM: feed=NaN (JSON NaN literal) ok=True, 'nan' written into CYCLE95 call",
-    "inf_depth": "EXCEPTION: roughing depth=inf -> ZeroDivisionError at toolpath.py:256",
-    "zero_blank_dia": "WRONG PART: blank diameter 0 builds ok=True, no issue",
 }
 
 
@@ -325,10 +319,10 @@ _TB = pytest.mark.xfail(strict=True, reason="EXCEPTION: wrong JSON value type pa
 
 @pytest.mark.parametrize("mut", [lambda d: d["blank"].pop("length"), lambda d: d["contour"].__setitem__("elements", "x"),
                                  lambda d: d["operations"].append({"kind": "drill"}),
-                                 pytest.param(lambda d: d["tools"][0].__setitem__("t", "a"), marks=_TB),
+                                 pytest.param(lambda d: d["tools"][0].__setitem__("t", "a")),
                                  lambda d: d.__setitem__("blank", None),
                                  lambda d: d["contour"]["elements"][0].__setitem__("type", "spline"),
-                                 pytest.param(lambda d: d["contour"]["elements"][0].__setitem__("x", {"value": "abc", "inc": False}), marks=_TB)],
+                                 pytest.param(lambda d: d["contour"]["elements"][0].__setitem__("x", {"value": "abc", "inc": False}))],
                          ids=["no_length", "elements_str", "bad_op_kind", "tool_t_str", "blank_null", "bad_el_type",
                               "coord_str"])
 def test_cli_malformed_structure(tmp_path, mut):

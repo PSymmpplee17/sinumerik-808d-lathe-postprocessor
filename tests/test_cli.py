@@ -22,7 +22,7 @@ def test_cli_writes_file(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     text = (tmp_path / "TEST.MPF").read_text()
     assert "M30" in text and text.index("M30") < text.index("\nCON1:\n")
-    out = tmp_path / "x.MPF"
+    out = tmp_path / "X.MPF"
     assert run("build", src, "-o", out).returncode == 0 and out.exists()
 
 

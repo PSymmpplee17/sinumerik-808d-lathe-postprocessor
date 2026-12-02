@@ -182,3 +182,118 @@ def test_a9_facing_clearance_with_big_nose():
 def test_a9_default_unchanged_for_small_nose():
     op = facing_path(Blank(32, 60, 1.0), T3, Facing(1, CUT, depth=0.5), SafeSettings())
     assert op.start == pytest.approx(Point(0.5, 16 + 2 - 0.8))
+
+
+# ---------- B1-B3, B6: validation ----------
+def test_b1_blank_and_bore_checks():
+    assert "BLANK_TOO_SMALL" in codes(render(build(blank=Blank(25, 60))), "error")
+    assert "BAD_PARAM" in codes(render(build(blank=Blank(0, 60))), "error")
+    assert "BAD_PARAM" in codes(render(build(blank=Blank(40, 0))), "error")
+    from tests.test_scenarios import _inner
+    p = build(mutate=_inner)
+    p.blank.bore_diameter = 40
+    assert "BORE_TOO_BIG" in codes(render(p), "error")
+
+
+def test_b2_duplicate_tool():
+    p = build(tools=[Tool(1, 1, "outer", 0.8, 3), Tool(1, 1, "outer", 0.1, 3), Tool(2, 1, "outer", 0.4, 3)])
+    assert "DUP_TOOL" in codes(render(p), "error")
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_b3_non_finite_numbers(bad):
+    for mut in (lambda p: setattr(p.operations[1].cut, "feed", bad), lambda p: setattr(p.operations[1], "depth", bad),
+                lambda p: setattr(p.blank, "diameter", bad), lambda p: setattr(p.settings.safe, "clear_radial", bad),
+                lambda p: setattr(p.tools[0], "nose_radius", bad)):
+        p = build()
+        mut(p)
+        res = render(p)
+        assert not res.ok and "BAD_PARAM" in codes(res, "error") and "nan" not in res.text.lower()
+
+
+def test_b3_retract_must_be_positive():
+    p = build()
+    p.operations[1].retract = 0.0
+    assert "BAD_PARAM" in codes(render(p), "error")
+
+
+def test_b6_change_z_beyond_face():
+    p = build()
+    p.settings.safe.change_z = 2.5  # face_allowance 1 + clear_axial 2 = 3
+    assert "CHANGE_POINT" in codes(render(p), "error")
+
+
+# ---------- B4: load_project types and enums ----------
+def _loaded(tmp_path, mut):
+    import json
+    from post808.model import load_project, save_project
+    f = tmp_path / "p.json"
+    save_project(build(), f)
+    d = json.loads(f.read_text(encoding="utf-8"))
+    mut(d)
+    f.write_text(json.dumps(d), encoding="utf-8")
+    return load_project(f)
+
+
+@pytest.mark.parametrize("mut,field", [
+    (lambda d: d["operations"][1]["cut"].__setitem__("coolant", "false"), "coolant"),
+    (lambda d: d["blank"].__setitem__("diameter", True), "diameter"),
+    (lambda d: d["blank"].__setitem__("diameter", "40"), "diameter"),
+    (lambda d: d["tools"][0].__setitem__("edge_pos", 3.5), "edge_pos"),
+    (lambda d: d["operations"][1].__setitem__("side", "middle"), "side"),
+    (lambda d: d["operations"][1].__setitem__("output", "gcode"), "output"),
+    (lambda d: d["operations"][2].__setitem__("comp", "none"), "comp"),
+    (lambda d: d["tools"][0].__setitem__("kind", "saw"), "kind"),
+    (lambda d: d["contour"].__setitem__("x_mode", "inch"), "x_mode"),
+    (lambda d: d["contour"]["elements"][0]["after"].__setitem__("kind", "bevel"), "kind"),
+    (lambda d: d["operations"][1]["cut"].__setitem__("spindle_dir", "M5"), "spindle_dir"),
+    (lambda d: d["name"].__class__ and d.__setitem__("name", 5), "name"),
+    (lambda d: d["contour"]["elements"][0]["x"].__setitem__("inc", "no"), "inc"),
+])
+def test_b4_load_rejects_wrong_types_and_enums(tmp_path, mut, field):
+    with pytest.raises(ValueError) as e:
+        _loaded(tmp_path, mut)
+    assert field in str(e.value)
+
+
+def test_b4_valid_project_still_loads(tmp_path):
+    assert _loaded(tmp_path, lambda d: None).name == "TEST"
+
+
+# ---------- B5: CLI ----------
+def test_b5_cli_bad_output_stem_and_stale_file_warning(tmp_path):
+    from post808.model import save_project
+    from tests.test_scenarios import cli
+    src = tmp_path / "p.json"
+    save_project(build(), src)
+    r = cli("build", src, "-o", tmp_path / "bad name.MPF")
+    assert r.returncode == 1 and "NAME" in r.stdout and not list(tmp_path.glob("*.MPF"))
+    out = tmp_path / "TEST.MPF"
+    out.write_text("OLD", encoding="ascii")
+    p = build()
+    p.operations[1].cut.feed = 0.0
+    save_project(p, src)
+    r = cli("build", src)
+    assert r.returncode == 1 and "WARNING" in r.stdout and "НЕ обновлён" in r.stdout
+    assert out.read_text(encoding="ascii") == "OLD"
+
+
+def test_b5_cli_internal_error_one_line(tmp_path, monkeypatch, capsys):
+    from post808 import __main__ as m
+    from post808.model import save_project
+    src = tmp_path / "p.json"
+    save_project(build(), src)
+    monkeypatch.setattr(m, "render_program", lambda p: 1 / 0)
+    assert m.main(["build", str(src)]) == 3
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and out[0].startswith("внутренняя ошибка: ZeroDivisionError")
+
+
+def test_b5_cli_oserror_without_strerror(tmp_path, monkeypatch, capsys):
+    from post808 import __main__ as m
+
+    def boom(path):
+        raise OSError("sporadic failure")
+    monkeypatch.setattr(m, "load_project", boom)
+    assert m.main(["build", "x.json"]) == 2
+    assert "sporadic failure" in capsys.readouterr().out
