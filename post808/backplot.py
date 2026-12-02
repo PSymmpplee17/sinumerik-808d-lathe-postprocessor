@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from math import hypot
 from dataclasses import dataclass
 from typing import List, Optional
 
@@ -69,8 +70,12 @@ def parse_program(text: str) -> List[ParsedMove]:
             else:
                 if "CR" not in ax or pos is None:
                     raise BackplotError(no, code, "дуга без CR= или начальной точки")
+                r = abs(ax["CR"])
+                d = hypot(end.z - pos.z, end.x - pos.x)
+                if 2 * r < d <= 2 * r + 0.002:  # printed values are rounded: accept up to 2 um of chord excess
+                    r = d / 2
                 try:
-                    arc = arc_from_radius(pos, end, abs(ax["CR"]), g == 2, ax["CR"] < 0)
+                    arc = arc_from_radius(pos, end, r, g == 2, ax["CR"] < 0)
                 except GeometryError as e:
                     raise BackplotError(no, code, str(e))
                 out.append(ParsedMove("arc", end, arc.c, g == 2, line=no))
@@ -78,3 +83,19 @@ def parse_program(text: str) -> List[ParsedMove]:
         if done:
             break
     return out
+
+
+def compare_moves(parsed: List[ParsedMove], moves, tol: float = 0.002) -> Optional[str]:
+    """None if the parsed motion equals the generator's moves (end, direction, arc radius), else a Russian message."""
+    got = [m for m in parsed if m.kind in ("rapid", "line", "arc")]
+    if len(got) != len(moves):
+        return "в тексте %d перемещений, в расчёте %d" % (len(got), len(moves))
+    for k, (p, m) in enumerate(zip(got, moves), 1):
+        if p.kind != m.kind or hypot(p.end.z - m.end.z, p.end.x - m.end.x) > tol:
+            return "перемещение %d (строка %d) отличается от расчёта" % (k, p.line)
+        if m.kind == "arc":
+            rp = hypot(p.end.z - p.center.z, p.end.x - p.center.x)
+            rm = hypot(m.end.z - m.center.z, m.end.x - m.center.x)
+            if p.cw != m.cw or abs(rp - rm) > tol:
+                return "дуга %d (строка %d) отличается от расчёта" % (k, p.line)
+    return None

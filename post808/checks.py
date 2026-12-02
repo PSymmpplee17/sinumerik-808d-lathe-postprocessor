@@ -11,7 +11,7 @@ from .issues import Issue
 from .model import Facing, Project, find_tool
 from .post_siemens import Preview, ascii_comment
 from .safe_moves import change_point, _clear
-from .toolpath import Move
+from .toolpath import Move, closed_profile
 
 _NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _LABEL = re.compile(r"[A-Z_][A-Z_][A-Z0-9_]{0,6}")
@@ -34,6 +34,8 @@ def check_program_text(text: str) -> List[Issue]:
     out: List[Issue] = []
     comp = False
     after_m30 = has_m30 = False
+    g = None
+    pos = None  # written (z, x diameter)
     for no, raw in enumerate(text.splitlines(), 1):
         def err(code, msg, level="error"):
             out.append(Issue(level, code, msg, no))
@@ -63,6 +65,16 @@ def check_program_text(text: str) -> List[Issue]:
             continue
         axes = {w[0] for w in words if re.fullmatch(r"[XZ]-?[\d.]+", w)}
         motion = gs & {"G0", "G1", "G2", "G3"}
+        for m in motion:
+            g = m
+        val = {w[0]: float(w[1:]) for w in words if re.fullmatch(r"[XZ]-?[\d.]+", w)}
+        crw = [float(w[3:]) for w in words if re.fullmatch(r"CR=-?[\d.]+", w)]
+        if axes:
+            end = (val.get("Z", pos[0] if pos else None), val.get("X", pos[1] if pos else None))
+            if g in ("G2", "G3") and crw and pos and None not in end:  # R21: chord of the WRITTEN points <= 2|CR|
+                if hypot(end[0] - pos[0], (end[1] - pos[1]) / 2) > 2 * abs(crw[0]) + 1e-9:
+                    err("ARC_CR", "Хорда дуги длиннее 2·|CR|: стойка может выдать аварию")
+            pos = end if None not in end else None
         if gs & {"G41", "G42"} or (("G40" in gs) and (axes or motion)):
             if not (motion in ({"G0"}, {"G1"}) and axes == {"X", "Z"}):
                 err("COMP_NOT_LINEAR", "G40/G41/G42 допустимы только в кадре G0/G1 с обеими осями X и Z")
@@ -154,6 +166,13 @@ def check_project(project: Project, previews: List[Preview], moves: Optional[Lis
                 err("NO_ROUGHING", "чистовая без предшествующей черновой с той же стороны при припуске %.1f мм "
                     "на сторону (больше 1 мм)" % stock)
     done: Set[Tuple[int, str]] = set()
+    for i, op in enumerate(project.operations):  # R23: cycle ops are judged by their contour, not by the preview
+        if profile and getattr(op, "output", "") == "cycle" and op.kind != "facing":
+            pts = _poly(closed_profile(profile, blank, op.side))
+            if any(2 * p.x > st.machine.max_turn_dia + 1e-6 or p.z < -st.machine.max_turn_len - 1e-6 for p in pts):
+                done.add((i, "w"))
+                out.append(Issue("error", "ENVELOPE", "Операция %d: контур за пределами Ø%g / длины %g"
+                                 % (i + 1, st.machine.max_turn_dia, st.machine.max_turn_len)))
     for pv in previews:  # working moves only; shortcut: arc bulge between the end points is not checked
         for mv in pv.path.moves:
             if mv.kind != "rapid" and (2 * mv.end.x > st.machine.max_turn_dia + 1e-6

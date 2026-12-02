@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import date
+from math import ceil, hypot
 from typing import Dict, List, Optional, Tuple
 
 from .contour import ContourError, resolve
@@ -96,7 +97,10 @@ class _Writer:
         self.x, self.z, self.fresh = x, z, False
         if mv.kind == "arc":
             arc = Arc(self.pos, mv.end, mv.center, mv.cw)
-            cr = radius(arc)
+            # R21: the controller sees the ROUNDED start/end, so CR must cover their chord; round CR up, never down
+            w = lambda p: Point(float(fmt(p.z)), float(fmt(2 * p.x)) / 2)  # noqa: E731
+            a, b = w(self.pos), w(mv.end)
+            cr = ceil(max(radius(arc), hypot(b.z - a.z, b.x - a.x) / 2) * 1000 - 1e-7) / 1000
             words.append("CR=" + fmt(-cr if sweep(arc) > TAU / 2 + EPS else cr))
         if mv.kind != "rapid" and mv.feed is not None and fmt(mv.feed) != self.f:
             self.f = fmt(mv.feed)
@@ -242,8 +246,15 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
             k += 1
             body.append(("N%d " % (k * out.block_step) if out.block_numbers else "") + l)
     text = out.eol.join(head + body + tail) + out.eol
+    from .backplot import BackplotError, compare_moves, parse_program
     from .checks import check_program_text, check_project  # lazy: checks imports this module
 
     # post-render findings go to issues only; the header (WARNING lines) was already written
     found = check_program_text(text) + check_project(project, previews, w.moves, w.owners)
+    try:  # R22: what the controller will read must equal what the preview shows
+        bad = compare_moves(parse_program(text), w.moves)
+    except BackplotError as e:
+        bad = str(e)
+    if bad:
+        found.append(Issue("error", "SELF_CHECK", "Самопроверка программы не прошла: %s" % bad))
     return BuildResult(text, issues + warnings + found, previews, w.moves, w.owners)

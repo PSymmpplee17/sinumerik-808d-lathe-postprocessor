@@ -159,3 +159,35 @@ def test_rapid_in_bore_part_uses_inner_side():
     p.operations[1].side = "inner"  # same moves judged against the bore profile: the d32 area beyond d20 is material
     moves = res.moves + [Move("rapid", Point(-10, 12))]
     assert "RAPID_IN_PART" in codes(check_project(p, res.previews, moves, res.owners + [1]), "error")
+
+
+def test_semicircle_cr_rounded_up_and_arc_cr_clean():
+    from post808.geometry import Arc
+    from post808.post_siemens import _Writer
+    w = _Writer(Point(-10, 15))
+    third = 10 / 3
+    w.move(Move("arc", Point(-10 - 2 * third, 15), 0.1, Point(-10 - third, 15), False))
+    assert "CR=3.334" in w.lines[-1] and "Z-16.667" in w.lines[-1]
+    assert codes(check_program_text("G0 X30 Z-10\n" + w.lines[-1] + "\nM30\n")) == []
+
+
+def test_arc_cr_chord_too_long_detected():
+    assert "ARC_CR" in text_codes("G0 X30 Z-10\nG3 X30 Z-16.667 CR=3.333")
+    assert "ARC_CR" not in text_codes("G0 X30 Z-10\nG3 X30 Z-16.667 CR=3.334")
+    assert "ARC_CR" not in text_codes("G0 X30 Z-10\nG3 X30 Z-20 CR=-8")
+
+
+def test_self_check_on_goldens_and_corrupted_text():
+    from post808.backplot import compare_moves, parse_program
+    for p in (sample_project(), expanded_project()):
+        res = render_program(p, today=DAY)
+        assert "SELF_CHECK" not in codes(res.issues)
+        assert compare_moves(parse_program(res.text), res.moves) is None
+        bad = res.text.replace("G1 X-1.6", "G1 X-1.5", 1) if "G1 X-1.6" in res.text else res.text.replace("Z-20", "Z-21", 1)
+        assert compare_moves(parse_program(bad), res.moves)
+
+
+def test_cycle_contour_beyond_envelope_even_without_preview():
+    p = sample_project()
+    p.contour.elements[2].x.value = 400
+    assert "ENVELOPE" in codes(check_project(p, []), "error")
