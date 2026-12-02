@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from math import ceil, hypot
 from typing import List, Optional
 
-from .geometry import (EPS, Arc, Element, GeometryError, Line, Point, intersect, right_normal,
-                       tangent_end, tangent_start, translate)
+from .geometry import (EPS, Arc, Element, GeometryError, Line, Point, intersect, length, point_at, right_normal,
+                       tangent_end, tangent_start, translate, x_hits)
 from .issues import Issue
-from .model import Blank, Facing, Finishing, SafeSettings
+from .model import Blank, Facing, Finishing, Roughing, SafeSettings
 from .offset import denormalize, normalize, normalize_tool, offset_profile, p_path
 from .shadow import reachable_profile
 from .tools import Tool, edge_offset
@@ -195,3 +195,78 @@ def finishing_path(profile: List[Element], blank: Blank, tool: Tool, op: Finishi
                     "G41" if v.comp == "G42" else v.comp) for v in seq]
         a = m(a)
     return OpPath(a, seq, side, issues)
+
+
+def _first_over(path: List[Element], level: float, z_start: float) -> Optional[float]:
+    """First z, going from z_start toward the chuck, where the upper envelope of the path exceeds level + EPS."""
+    lim = level + EPS
+    zs = {z_start}
+    for e in path:
+        zs.update((e.a.z, e.b.z))
+        zs.update(x_hits(e, lim))
+
+    def over(z: float) -> bool:
+        walls = [q.x for e in path if isinstance(e, Line) and abs(e.a.z - e.b.z) < EPS and abs(e.a.z - z) < 1e-6
+                 for q in (e.a, e.b)]
+        return any(h > lim for h in walls + [h for e in path for h in _tops(e, z)])
+
+    cs = sorted((z for z in zs if z <= z_start + EPS), reverse=True)
+    for i, c in enumerate(cs):
+        if over(c) or (i + 1 < len(cs) and over((c + cs[i + 1]) / 2)):
+            return c
+    return None
+
+
+def roughing_path(profile: List[Element], blank: Blank, tool: Tool, op: Roughing, safe: SafeSettings) -> OpPath:
+    side = op.side
+    if op.depth <= 0 or op.retract < 0:
+        return _fail(side, [], "BAD_PARAM", "Глубина резания должна быть больше 0, отвод не меньше 0")
+    if not profile:
+        return _fail(side, [], "BAD_PARAM", "Контур пуст: нечего обрабатывать")
+    if side == "inner" and blank.bore_diameter <= 0:
+        return _fail(side, [], "NO_BORE", "Для чернового растачивания задайте диаметр отверстия в заготовке")
+    nt = normalize_tool(tool, side)
+    reach, changed = reachable_profile(normalize(closed_profile(profile, blank, side), side), nt, False)
+    issues: List[Issue] = []
+    if changed:
+        issues.append(Issue("warning", "POCKET_LEFT", "Карманы контура остаются необработанными в развёрнутой черновой"))
+    b = reach
+    try:
+        if op.allow_contour > 0:
+            b = offset_profile(reach, op.allow_contour, left=False)
+        b = [translate(e, op.allow_z, op.allow_x) for e in b]
+        path = p_path(b, nt)
+    except GeometryError as ex:
+        issues.append(Issue("warning", "GOUGE", "Радиус пластины не позволяет обойти контур, путь по достижимому профилю: %s" % ex))
+        path = b
+    cr = safe.clear_radial if op.safe.clear_radial is None else op.safe.clear_radial
+    ca = safe.clear_axial if op.safe.clear_axial is None else op.safe.clear_axial
+    x_top = blank.diameter / 2 if side == "outer" else -blank.bore_diameter / 2
+    z_start = blank.face_allowance + ca
+    first = path[0].a
+    pts = [q for e in path for q in [e.a, e.b] + [point_at(e, length(e) * k / 16) for k in range(1, 16)]
+           if q.z <= first.z - 0.001]
+    x_floor = min((q.x for q in pts), default=x_top)
+    if x_top - x_floor <= EPS:
+        return OpPath(Point(0.0, 0.0), [], side, issues + [Issue("warning", "NOTHING_TO_CUT", "Нет припуска для черновой обработки")])
+    n = ceil((x_top - x_floor) / op.depth - 1e-9)
+    d = (x_top - x_floor) / n
+    v = min(op.retract, d)
+    feed = op.cut.feed
+    seq: List[Move] = []
+    for i in range(1, n + 1):
+        lvl = x_top - d * i
+        zc = _first_over(path, lvl, z_start)
+        if zc is None or zc >= z_start - EPS:
+            continue
+        seq += [Move("rapid", Point(z_start, lvl)), Move("line", Point(zc, lvl), feed),
+                Move("line", Point(min(zc + v, z_start), lvl + v), feed), Move("rapid", Point(z_start, lvl + v))]
+    seq += [Move("rapid", Point(z_start, first.x)), Move("line", first, feed)]
+    for e in path:
+        seq.append(Move("line", e.b, feed) if isinstance(e, Line) else Move("arc", e.b, feed, e.c, e.cw))
+    start = Point(z_start, x_top + cr)
+    if side == "inner":
+        m = lambda q: None if q is None else Point(q.z, -q.x)
+        seq = [Move(u.kind, m(u.end), u.feed, m(u.center), (not u.cw) if u.kind == "arc" else u.cw) for u in seq]
+        start = m(start)
+    return OpPath(start, seq, side, issues)
