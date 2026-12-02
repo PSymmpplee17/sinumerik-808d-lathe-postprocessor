@@ -22,7 +22,7 @@ def main(argv=None) -> int:
     try:
         project = load_project(a.project)
     except OSError as e:
-        print("Не удалось открыть проект: %s" % e.strerror)
+        print("Не удалось открыть проект: %s" % e.strerror or e)
         return 2
     except json.JSONDecodeError as e:
         print("Файл проекта не является корректным JSON: %s" % e)
@@ -44,7 +44,7 @@ def main(argv=None) -> int:
         print("ERROR ASCII: в программе есть не-ASCII символы, файл не записан")
         return 1
     except OSError as e:
-        print("Не удалось записать файл: %s" % e.strerror)
+        print("Не удалось записать файл: %s" % e.strerror or e)
         return 1
     print("Записано: %s" % out)
     return 0

@@ -1,4 +1,4 @@
-"""Regenerate examples/*.json and examples/out/*.MPF (fixed date, byte-exact). Run from the repo root."""
+"""Regenerate examples/*.json and examples/out/*.MPF (fixed date, byte-exact). Run from the repo root: python -m examples.make_examples"""
 from datetime import date
 from pathlib import Path
 
