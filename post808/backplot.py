@@ -1,0 +1,80 @@
+"""Strict reader of the program text: understands only what the generator writes (plan decision 1)."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import List, Optional
+
+from .geometry import GeometryError, Point, arc_from_radius
+
+
+@dataclass
+class ParsedMove:
+    kind: str  # rapid | line | arc | cycle | comp
+    end: Optional[Point] = None
+    center: Optional[Point] = None
+    cw: bool = False
+    name: str = ""
+    line: int = 0
+
+
+class BackplotError(ValueError):
+    def __init__(self, line: int, word: str, why: str = "не поддерживается"):
+        super().__init__("Строка %d: «%s» %s" % (line, word, why))
+        self.line, self.word = line, word
+
+
+_G_OK = {0, 1, 2, 3, 18, 40, 41, 42, 54, 55, 56, 57, 58, 59, 71, 90, 95, 96, 97, 500}
+_WORD = re.compile(r"(?:G\d+|M\d+|[TDSF]\d+(?:\.\d+)?|[XZ]-?\d+(?:\.\d+)?|CR=-?\d+(?:\.\d+)?|LIMS=\d+|DIAMON)")
+_NUM = re.compile(r"-?\d+(?:\.\d+)?$")
+
+
+def parse_program(text: str) -> List[ParsedMove]:
+    out: List[ParsedMove] = []
+    g: Optional[int] = None
+    pos: Optional[Point] = None
+    for no, raw in enumerate(text.splitlines(), 1):
+        code = raw.split(";")[0].strip()
+        code = re.sub(r"^N\d+\s*", "", code)
+        if not code or re.fullmatch(r"\w+:", code):
+            continue
+        cyc = re.match(r"CYCLE\d+(?=\()", code)
+        if cyc:
+            out.append(ParsedMove("cycle", name=cyc.group(0), line=no))
+            # CYCLE95 returns to its start point, which is the position before the call: pos stays
+            continue
+        ax = {}
+        done = False
+        for w in code.split():
+            if not _WORD.fullmatch(w):
+                raise BackplotError(no, w)
+            if w[0] == "G" and int(w[1:]) not in _G_OK:
+                raise BackplotError(no, w)
+            if w == "M30":
+                done = True
+            if w[0] == "G":
+                n = int(w[1:])
+                if n in (0, 1, 2, 3):
+                    g = n
+                elif n in (40, 41, 42):
+                    out.append(ParsedMove("comp", name=w, line=no))
+            elif w[0] in "XZ" or w.startswith("CR="):
+                ax[w[0] if w[0] in "XZ" else "CR"] = float(_NUM.search(w).group(0))
+        if ax.keys() & {"X", "Z"}:
+            if g is None or pos is None and not ({"X", "Z"} <= ax.keys()):
+                raise BackplotError(no, code, "движение без известного режима или положения")
+            end = Point(ax.get("Z", pos.z if pos else 0.0), ax["X"] / 2 if "X" in ax else pos.x)
+            if g in (0, 1):
+                out.append(ParsedMove("rapid" if g == 0 else "line", end, line=no))
+            else:
+                if "CR" not in ax or pos is None:
+                    raise BackplotError(no, code, "дуга без CR= или начальной точки")
+                try:
+                    arc = arc_from_radius(pos, end, abs(ax["CR"]), g == 2, ax["CR"] < 0)
+                except GeometryError as e:
+                    raise BackplotError(no, code, str(e))
+                out.append(ParsedMove("arc", end, arc.c, g == 2, line=no))
+            pos = end
+        if done:
+            break
+    return out

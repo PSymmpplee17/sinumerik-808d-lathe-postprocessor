@@ -52,6 +52,7 @@ class BuildResult:
     issues: List[Issue]
     previews: List[Preview]
     moves: List[Move] = field(default_factory=list)
+    owners: List[int] = field(default_factory=list)  # operation index per move, -1 for the start
 
     @property
     def ok(self) -> bool:
@@ -71,6 +72,8 @@ class _Writer:
         self.z: Optional[str] = None
         self.comp: Optional[str] = None
         self.fresh = True  # both axes on the next motion
+        self.owners: List[int] = []
+        self.op = -1
 
     def block(self, words: str) -> None:
         self.lines.append(words)
@@ -100,6 +103,7 @@ class _Writer:
             words.append("F" + self.f)
         self.pos = mv.end
         self.moves.append(mv)
+        self.owners.append(self.op)
         self.block(" ".join(words))
 
 
@@ -172,6 +176,7 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
     w.block(out.work_offset)
     w.block("G0 X%s Z%s" % (fmt(2 * chg.x), fmt(chg.z)))
     w.moves.append(Move("rapid", chg))
+    w.owners.append(-1)
     w.fresh = False  # the initial G0 wrote both axes
     sections: Dict[str, Tuple[List[Element], List[str]]] = {}  # label -> (closed profile, lines)
     profile = None
@@ -181,6 +186,7 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
         issues.append(Issue("error", "CONTOUR", "Контур: %s" % e))
     for n, op in enumerate(project.operations, 1):
         label = "; --- OP %d: %s" % (n, op.kind)
+        w.op = n - 1
         if profile is None:
             continue
         try:
@@ -236,4 +242,8 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
             k += 1
             body.append(("N%d " % (k * out.block_step) if out.block_numbers else "") + l)
     text = out.eol.join(head + body + tail) + out.eol
-    return BuildResult(text, issues + warnings, previews, w.moves)
+    from .checks import check_program_text, check_project  # lazy: checks imports this module
+
+    # post-render findings go to issues only; the header (WARNING lines) was already written
+    found = check_program_text(text) + check_project(project, previews, w.moves, w.owners)
+    return BuildResult(text, issues + warnings + found, previews, w.moves, w.owners)

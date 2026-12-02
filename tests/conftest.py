@@ -10,7 +10,7 @@ def sample_project() -> Project:
     tools = [Tool(1, 1, "outer", 0.8, 3), Tool(2, 1, "outer", 0.4, 3, comment="finish")]
     ops = [Facing(1, CutData(0.15, vc=180)), Roughing(1, CutData(0.25, vc=200)),
            Finishing(2, CutData(0.1, vc=220))]
-    return Project("test", "PART1", Blank(32, 60), contour, tools, ops, Settings())
+    return Project("TEST", "PART1", Blank(32, 60), contour, tools, ops, Settings())
 
 
 def expanded_project() -> Project:
