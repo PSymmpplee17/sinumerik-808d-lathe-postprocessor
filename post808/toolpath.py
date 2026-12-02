@@ -22,6 +22,7 @@ class Move:
     center: Optional[Point] = None
     cw: bool = False
     comp: Optional[str] = None  # G41|G42|G40 on the engage/disengage block
+    pos: bool = False  # positioning move (approach/retract/lead): checked against the part like a rapid
 
 
 @dataclass
@@ -45,7 +46,11 @@ def closed_profile(profile: List[Element], blank: Blank, side: str) -> List[Elem
 def facing_path(blank: Blank, tool: Tool, op: Facing, safe: SafeSettings) -> OpPath:
     cr = safe.clear_radial if op.safe.clear_radial is None else op.safe.clear_radial
     ca = safe.clear_axial if op.safe.clear_axial is None else op.safe.clear_axial
-    x_from = blank.diameter / 2 + cr if op.x_from is None else op.x_from / 2
+    clear = blank.diameter / 2 + max(cr, tool.nose_radius + 0.5)  # S.x of the return rapids: nose circle >= 0.5 above the blank
+    x_from = clear if op.x_from is None else op.x_from / 2
+    if x_from < clear - EPS:
+        return _fail("outer", [], "BAD_PARAM", "Торцовка: начальный диаметр слишком мал, вернувшийся резец заденет заготовку "
+                     "(нужно не меньше Ø%.3f)" % (2 * clear))
     if op.x_to is not None:
         x_to = op.x_to / 2
     else:
@@ -81,15 +86,19 @@ def _tops(e: Element, z: float) -> List[float]:
     return [q.x for q in intersect(Line(Point(z, -far), Point(z, far)), e)]
 
 
-def _in_material(q: Point, obstacle: List[Element]) -> bool:
-    """True if q lies strictly below the profile at its z (points on a constant-z wall are surface)."""
+def _in_material(q: Point, obstacle: List[Element], end: Optional[Point] = None) -> bool:
+    """True if q lies strictly below the profile at its z (points on a constant-z wall are surface).
+    `end` = (z, x) of the closed profile's last point: beyond it (z lower) the bar is material up to that x."""
+    if end is not None and q.z < end.z - 1e-6 and q.x < end.x - 1e-6:
+        return True
     tops = [h for e in obstacle for h in _tops(e, q.z)]
     on_wall = any(isinstance(e, Line) and abs(e.b.z - e.a.z) < EPS and abs(e.a.z - q.z) < 1e-6
                   and min(e.a.x, e.b.x) - 1e-6 <= q.x <= max(e.a.x, e.b.x) + 1e-6 for e in obstacle)
     return bool(tops) and q.x < max(tops) - 1e-6 and not on_wall
 
 
-def _lead(path: List[Element], obstacle: List[Element], length: float, first: bool, tol: float = 1e-6) -> Optional[Point]:
+def _lead(path: List[Element], obstacle: List[Element], length: float, first: bool, end: Optional[Point] = None,
+          tol: float = 1e-6) -> Optional[Point]:
     """Tangent lead-in (backward) or lead-out (forward); a normal into air if the tangent hits or enters material."""
     p = path[0].a if first else path[-1].b
     t = tangent_start(path[0]) if first else tangent_end(path[-1])
@@ -99,16 +108,16 @@ def _lead(path: List[Element], obstacle: List[Element], length: float, first: bo
         seg = Line(p, q)
         pts = [Point(p.z + (q.z - p.z) * i / 8, p.x + (q.x - p.x) * i / 8) for i in range(1, 9)]
         if not _blocked(seg, obstacle, p, tol) and not any(
-                _in_material(u, obstacle) for u in pts if hypot(u.z - p.z, u.x - p.x) > tol):
+                _in_material(u, obstacle, end) for u in pts if hypot(u.z - p.z, u.x - p.x) > tol):
             return q
     return None
 
 
 def _moves(path: List[Element], feed: float, controller: bool, a: Point, b: Point) -> List[Move]:
-    out = [Move("line", path[0].a, feed, comp="G42" if controller else None)]
+    out = [Move("line", path[0].a, feed, comp="G42" if controller else None, pos=True)]
     for e in path:
         out.append(Move("line", e.b, feed) if isinstance(e, Line) else Move("arc", e.b, feed, e.c, e.cw))
-    out.append(Move("line", b, feed, comp="G40" if controller else None))
+    out.append(Move("line", b, feed, comp="G40" if controller else None, pos=True))
     return out
 
 
@@ -174,7 +183,7 @@ def finishing_path(profile: List[Element], blank: Blank, tool: Tool, op: Finishi
         path = prof if controller else _range_slice(ext_p, ext, nt, op.range[0] - lo, op.range[1] - lo)
         obstacle = full if controller else ext_p
     length = max(safe.lead_len, tool.nose_radius + 0.1)
-    a, b = _lead(path, obstacle, length, True), _lead(path, obstacle, length, False)
+    a, b = _lead(path, obstacle, length, True, full[-1].b), _lead(path, obstacle, length, False, full[-1].b)
     if a is None or b is None:
         return _fail(side, issues, "LEAD", "Не удаётся построить безопасный подвод или отвод к контуру")
     seq = _moves(path, op.cut.feed, controller, a, b)
@@ -192,7 +201,7 @@ def finishing_path(profile: List[Element], blank: Blank, tool: Tool, op: Finishi
     if side == "inner":
         m = lambda q: None if q is None else Point(q.z, -q.x)
         seq = [Move(v.kind, m(v.end), v.feed, m(v.center), (not v.cw) if v.kind == "arc" else v.cw,
-                    "G41" if v.comp == "G42" else v.comp) for v in seq]
+                    "G41" if v.comp == "G42" else v.comp, v.pos) for v in seq]
         a = m(a)
     return OpPath(a, seq, side, issues)
 
@@ -237,7 +246,7 @@ def roughing_path(profile: List[Element], blank: Blank, tool: Tool, op: Roughing
         b = [translate(e, op.allow_z, op.allow_x) for e in b]
         path = p_path(b, nt)
     except GeometryError as ex:
-        issues.append(Issue("warning", "GOUGE", "Радиус пластины не позволяет обойти контур, путь по достижимому профилю: %s" % ex))
+        issues.append(Issue("error", "GOUGE", "Радиус пластины не позволяет обойти контур: %s" % ex))
         path = b
     cr = safe.clear_radial if op.safe.clear_radial is None else op.safe.clear_radial
     ca = safe.clear_axial if op.safe.clear_axial is None else op.safe.clear_axial

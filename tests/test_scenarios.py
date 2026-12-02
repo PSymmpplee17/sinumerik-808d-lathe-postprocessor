@@ -213,7 +213,6 @@ XF = {  # confirmed implementation defects (see scenario-report.md)
     "duplicate_tool_numbers": "WRONG PART: duplicate T1 D1 with different nose radius ok=True, first one silently wins",
     "nan_feed": "CONTROLLER ALARM: feed=NaN (JSON NaN literal) ok=True, 'nan' written into CYCLE95 call",
     "inf_depth": "EXCEPTION: roughing depth=inf -> ZeroDivisionError at toolpath.py:256",
-    "bad_edge_pos": "EXCEPTION: tool edge_pos=12 -> KeyError at tools.py:32 (edge_pos not validated)",
     "zero_blank_dia": "WRONG PART: blank diameter 0 builds ok=True, no issue",
 }
 
@@ -265,7 +264,7 @@ def with_mode(p, out, comp):
 @pytest.mark.parametrize("part", sorted(OUTER))
 def test_outer_part(part, out, comp):
     p = with_mode(build(contour=OUTER[part](), blank=Blank(40, 60)), out, comp)
-    res = invariant(p, None if part == "fillet_r04" else True)  # r0.4 under a 0.8 nose may legitimately GOUGE
+    res = invariant(p, None if part in ("fillet_r04", "fillet_r08") else True)  # a fillet <= nose radius may legitimately GOUGE (roughing fallback is an error)
     if res.ok:
         assert_g0_outside_part(p, res)
 

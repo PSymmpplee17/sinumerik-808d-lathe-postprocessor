@@ -55,11 +55,11 @@ def test_roughing_pocket_left_warning():
     assert ("warning", "POCKET_LEFT") in _codes(op) and op.moves
 
 
-def test_roughing_gouge_is_warning():
+def test_roughing_gouge_is_error():
     concave = [Line(Point(0, 10), Point(-5, 10)), Arc(Point(-5, 10), Point(-5.5, 10.5), Point(-5, 10.5), True),
                Line(Point(-5.5, 10.5), Point(-10, 10.5))]
     op = _rough(concave)
-    assert ("warning", "GOUGE") in _codes(op) and op.moves
+    assert ("error", "GOUGE") in _codes(op)  # A6: no path without nose offset
 
 
 def test_inner_roughing_requires_bore():

@@ -12,6 +12,7 @@ from .geometry import EPS, Arc, Element, Point, TAU, radius, sweep
 from .issues import Issue
 from .model import Facing, Project, find_tool
 from .safe_moves import _clear, approach_moves, change_point, retract_moves
+from .tools import EDGE_OFFSETS
 from .toolpath import Move, OpPath, closed_profile, facing_path, finishing_path, roughing_path
 
 _RU = {"а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i",
@@ -118,7 +119,7 @@ def _op_path(project: Project, op, profile, tool) -> OpPath:
     return fn(profile, project.blank, tool, op, project.settings.safe)
 
 
-def _cycle_op(project, op, n, profile, tool, spindle, w, issues, previews, sections, label) -> None:
+def _cycle_op(project, op, n, profile, tool, spindle, w, issues, warnings, previews, sections, label) -> None:
     """Controller-cycle output: approach, CYCLE95 call, retract; the contour goes after M30 (labels shared by profile)."""
     st, blank = project.settings, project.blank
     if op.side == "inner" and blank.bore_diameter <= 0:
@@ -139,7 +140,12 @@ def _cycle_op(project, op, n, profile, tool, spindle, w, issues, previews, secti
     # preview only: the controller computes the passes itself; a failing path is just not drawn
     pv = replace(op, comp="computed") if op.kind == "finishing" else op
     path = _op_path(project, pv, profile, tool)
-    if not any(i.level == "error" for i in path.issues) and path.moves:
+    if any(i.code == "GOUGE" for i in path.issues):  # the controller would gouge too: do not lose this check
+        if op.kind == "finishing":
+            issues.append(Issue("error", "GOUGE", "Операция %d: Радиус пластины не позволяет обработать контур" % n))
+            return
+        warnings.append(Issue("warning", "GOUGE", "Операция %d: Радиус пластины не позволяет обойти контур" % n))
+    elif not any(i.level == "error" for i in path.issues) and path.moves:
         previews.append(Preview(n - 1, path, True))
     known = next((k for k, (c, _) in sections.items() if c == closed), None)
     if known is None:
@@ -198,6 +204,8 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
         except KeyError as e:
             issues.append(Issue("error", "NO_TOOL", "Операция %d: %s" % (n, e.args[0])))
             continue
+        if tool.edge_pos not in EDGE_OFFSETS:
+            continue  # BAD_PARAM is reported by check_project
         lim = min(st.machine.max_rpm, st.machine.chuck_max_rpm, tool.max_rpm)
         if op.cut.vc is not None:
             spindle = "G96 S%s LIMS=%d %s" % (fmt(op.cut.vc), lim, op.cut.spindle_dir)
@@ -207,7 +215,7 @@ def render_program(project: Project, today: Optional[date] = None) -> BuildResul
             issues.append(Issue("error", "SPEED", "Операция %d: задайте Vc или обороты не выше %d об/мин" % (n, lim)))
             continue
         if getattr(op, "output", "expanded") == "cycle":
-            _cycle_op(project, op, n, profile, tool, spindle, w, issues, previews, sections, label)
+            _cycle_op(project, op, n, profile, tool, spindle, w, issues, warnings, previews, sections, label)
             continue
         path = _op_path(project, op, profile, tool)
         for i in path.issues:

@@ -6,12 +6,13 @@ from math import ceil, hypot
 from typing import List, Optional, Sequence, Set, Tuple
 
 from .contour import ContourError, resolve
-from .geometry import Point, length, point_at
+from .geometry import EPS, Line, Point, length, point_at, radius
 from .issues import Issue
 from .model import Facing, Project, find_tool
 from .post_siemens import Preview, ascii_comment
 from .safe_moves import change_point, _clear
 from .toolpath import Move, closed_profile
+from .tools import EDGE_OFFSETS, edge_offset
 
 _NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _LABEL = re.compile(r"[A-Z_][A-Z_][A-Z0-9_]{0,6}")
@@ -94,7 +95,9 @@ def check_program_text(text: str) -> List[Issue]:
 def _poly(profile) -> List[Point]:
     pts = [profile[0].a]
     for e in profile:
-        n, ln = max(1, ceil(length(e) / 0.25)), length(e)
+        # arcs: sagitta <= 0.0004 mm so a concave fillet is not over-stated by the chords
+        ln = length(e)
+        n = max(1, ceil(ln / (0.25 if isinstance(e, Line) else min(0.25, (0.0032 * radius(e)) ** 0.5))))
         pts += [point_at(e, ln * k / n) for k in range(1, n)] + [e.b]
     return pts
 
@@ -106,15 +109,22 @@ def _seg_dist(p: Point, a: Point, b: Point) -> float:
     return hypot(p.z - a.z - t * dz, p.x - a.x - t * dx)
 
 
-def _deep_inside(p: Point, poly: Sequence[Point]) -> bool:
-    """Strictly inside the polygon by more than _TOL (even-odd rule)."""
-    inside = False
-    n = len(poly)
-    for i in range(n):
-        a, b = poly[i], poly[(i + 1) % n]
-        if (a.x > p.x) != (b.x > p.x) and p.z < a.z + (p.x - a.x) * (b.z - a.z) / (b.x - a.x):
-            inside = not inside
-    return inside and all(_seg_dist(p, poly[i], poly[(i + 1) % n]) > _TOL for i in range(n))
+def _keepout(sc: Point, r: float, poly: Sequence[Point], stock, end_z: float) -> float:
+    """Depth by which the nose circle (centre sc, radius r) enters the part polygon or the stock beyond end_z."""
+    lo, hi = stock
+    dz, dx = sc.z - end_z, max(lo - sc.x, sc.x - hi)
+    sd = max(dz, dx) if dz < 0 and dx < 0 else hypot(max(dz, 0.0), max(dx, 0.0))
+    depth = r - sd
+    zs, xs = [p.z for p in poly], [p.x for p in poly]
+    if min(zs) - r <= sc.z <= max(zs) + r and min(xs) - r <= sc.x <= max(xs) + r:
+        d = min(_seg_dist(sc, poly[i], poly[(i + 1) % len(poly)]) for i in range(len(poly)))
+        inside = False
+        for i in range(len(poly)):
+            a, b = poly[i], poly[(i + 1) % len(poly)]
+            if (a.x > sc.x) != (b.x > sc.x) and sc.z < a.z + (sc.x - a.x) * (b.z - a.z) / (b.x - a.x):
+                inside = not inside
+        depth = max(depth, r + d if inside else r - d)
+    return depth
 
 
 def check_project(project: Project, previews: List[Preview], moves: Optional[List[Move]] = None,
@@ -134,10 +144,29 @@ def check_project(project: Project, previews: List[Preview], moves: Optional[Lis
         profile = resolve(project.contour)
     except ContourError:
         profile = None  # reported as CONTOUR by render_program
+    for t in project.tools:
+        if t.edge_pos not in EDGE_OFFSETS:
+            out.append(Issue("error", "BAD_PARAM", "Инструмент T%d D%d: код положения кромки %s вне 1–9" % (t.t, t.d, t.edge_pos)))
+    if profile:
+        pts = _poly(profile)
+        if min(p.z for p in pts) < -(blank.length - blank.face_allowance - 1):
+            out.append(Issue("error", "BLANK_TOO_SHORT", "Заготовка короче детали: деталь плюс 1 мм должна поместиться "
+                             "в длину заготовки за вычетом припуска на торец"))
     for n, op in enumerate(project.operations, 1):
         def err(code, text, level="error"):
             out.append(Issue(level, code, "Операция %d: %s" % (n, text)))
         side = getattr(op, "side", "outer")
+        if op.kind == "facing" and profile and op.z_final < max(p.z for p in _poly(profile)) - EPS:
+            err("FACE_INTO_PART", "торцовка до Z%g заходит в готовую деталь" % op.z_final)
+        if side == "outer" and op.kind in ("roughing", "finishing") and blank.face_allowance > 0.5 and not any(
+                o.kind == "facing" for o in project.operations[:n - 1]):
+            err("NO_FACING", "добавьте торцовку перед черновой или уменьшите припуск на торец (больше 0.5 мм)")
+        try:
+            ep = find_tool(project, op.tool_t, op.tool_d).edge_pos
+            if ep in EDGE_OFFSETS and ep != (2 if side == "inner" else 3):
+                err("BAD_PARAM", "в версии 1 поддерживаются коды кромки 3 (наружный) и 2 (расточной)")
+        except KeyError:
+            pass
         c = op.cut
         if (c.vc is None) == (c.rpm is None):
             err("BAD_PARAM", "задайте либо Vc, либо обороты (одно из двух)")
@@ -190,20 +219,33 @@ def check_project(project: Project, previews: List[Preview], moves: Optional[Lis
                 out.append(Issue("error", "ENVELOPE", "Движение за программными ограничителями: X%g Z%g"
                                  % (2 * mv.end.x, mv.end.z)))
     if profile:
-        polys = {}
-        for s in ("outer", "inner"):
-            top = max(blank.diameter / 2, max(p.x for p in _poly(profile)))
-            far = Point(profile[-1].b.z, 0.0 if s == "outer" else top)
-            polys[s] = _poly(profile) + [far, Point(profile[0].a.z, far.x)]
+        end_z = profile[-1].b.z
+        top = max(blank.diameter / 2, max(p.x for p in _poly(profile)))
+        poly = _poly(profile)
+        parts = {"outer": poly + [Point(end_z, 0.0), Point(profile[0].a.z, 0.0)],
+                 "inner": poly + [Point(end_z, top), Point(profile[0].a.z, top)]}
+        # bar stock beyond the profile end: (x_lo, x_hi) radii, z < end_z
+        stock = {"outer": (-1e9, blank.diameter / 2), "inner": (blank.bore_diameter / 2, 1e9)}
         for k in range(1, len(moves)):
             mv, o = moves[k], owners[k]
-            if mv.kind != "rapid" or o < 0 or (o, "r") in done:
+            if not (mv.kind == "rapid" or mv.pos) or o < 0 or (o, "r") in done:
                 continue
-            a = moves[k - 1].end
-            poly = polys[getattr(project.operations[o], "side", "outer")]
-            steps = max(1, ceil(hypot(mv.end.z - a.z, mv.end.x - a.x) / 0.5))
-            if any(_deep_inside(Point(a.z + (mv.end.z - a.z) * i / steps, a.x + (mv.end.x - a.x) * i / steps), poly)
-                   for i in range(steps + 1)):
-                done.add((o, "r"))
-                out.append(Issue("error", "RAPID_IN_PART", "Операция %d: ускоренный ход проходит через готовую деталь" % (o + 1)))
+            op = project.operations[o]
+            side = getattr(op, "side", "outer")
+            try:
+                tool = find_tool(project, op.tool_t, op.tool_d)
+                dz, dx = edge_offset(tool.edge_pos, tool.nose_radius)
+            except KeyError:
+                continue  # NO_TOOL / BAD_PARAM are reported elsewhere
+            r, a = tool.nose_radius, moves[k - 1].end
+            n = max(1, ceil(hypot(mv.end.z - a.z, mv.end.x - a.x) / 0.5))
+            # a comp block ends on the profile: the controller shifts the nose, only a G40 end point is a real position
+            idx = [n] if mv.comp == "G40" else [] if mv.comp else range(n + 1)
+            for i in idx:
+                sc = Point(a.z + (mv.end.z - a.z) * i / n - dz, a.x + (mv.end.x - a.x) * i / n - dx)  # nose centre S = P - offset
+                if _keepout(sc, r, parts[side], stock[side], end_z) > _TOL:
+                    done.add((o, "r"))
+                    out.append(Issue("error", "RAPID_IN_PART", "Операция %d: подвод/отвод/быстрый ход проходит через готовую "
+                                     "деталь или заготовку за концом контура (с учётом радиуса пластины)" % (o + 1)))
+                    break
     return out
