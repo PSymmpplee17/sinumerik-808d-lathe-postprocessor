@@ -136,3 +136,26 @@ def test_controller_mode_also_reports_gouge():
                Line(Point(-5.5, 10.5), Point(-10, 10.5))]
     op = _fin(concave, comp="controller")
     assert op.moves == [] and [i.code for i in op.issues] == ["GOUGE"]
+
+
+def _above(pt, fullp, tol=1e-6):
+    from post808.toolpath import _tops
+    tops = [h for e in fullp for h in _tops(e, pt.z)]
+    return not tops or pt.x >= max(tops) - tol or any(
+        isinstance(e, Line) and abs(e.a.z - e.b.z) < 1e-9 and abs(e.a.z - pt.z) < 1e-6 for e in fullp)
+
+
+def test_computed_range_is_slice_of_full_p_path():
+    from post808.offset import p_path
+    for tool in (T3, VBMT):
+        blank = Blank(28, 60)
+        fullp = p_path(closed_profile(RIDGE, blank, "outer"), tool)
+        for rng in ((0, 0), (1, 1)):
+            op = _fin(RIDGE, tool=tool, blank=blank, range=rng, comp="computed")
+            assert not op.issues
+            pts = [op.start] + [m.end for m in op.moves]
+            assert all(_above(q, fullp) for q in pts), (tool.nose_radius, rng)
+            if rng == (0, 0):
+                assert op.moves[-2].end.z == approx(fullp[0].b.z) and op.moves[-2].end.x == approx(10.0)
+            else:
+                assert op.moves[0].end == approx(fullp[1].a)
