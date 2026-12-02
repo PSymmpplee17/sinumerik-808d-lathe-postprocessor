@@ -116,6 +116,10 @@ def _cycle_op(project, op, n, profile, tool, spindle, w, issues, previews, secti
     if op.side == "inner" and blank.bore_diameter <= 0:
         issues.append(Issue("error", "NO_BORE", "Операция %d: для внутренней обработки задайте диаметр отверстия" % n))
         return
+    if op.kind == "finishing" and (op.range is not None or op.passes > 1):
+        issues.append(Issue("error", "BAD_PARAM", "Операция %d: в режиме цикла стойки участок контура и повторные "
+                            "проходы не поддерживаются — выберите развёрнутый код" % n))
+        return
     closed = closed_profile(profile, blank, op.side) if profile else []
     errs = validate_cycle95_contour(closed, op.side, tool)
     if errs:
@@ -144,7 +148,15 @@ def _cycle_op(project, op, n, profile, tool, spindle, w, issues, previews, secti
     for mv in approach_moves(w.pos, start, op.side, blank, st.safe, op.safe, op.cut.feed):
         w.move(mv)
     w.block(cycle95_call(known, op))
-    for mv in retract_moves(w.pos, op.side, blank, st.safe, op.safe):
+    # the cycle ends at its own start point, so the tool position is unknown: write explicit words (R19)
+    w.g, w.x = None, None
+    mvs = retract_moves(w.pos, op.side, blank, st.safe, op.safe)
+    if op.side == "outer":
+        if op.safe.enabled:  # explicit X-up first (zero-length for the writer's tracked position)
+            mvs = [Move("rapid", Point(w.pos.z, max(w.pos.x, start.x)))] + mvs
+    else:
+        w.z = None
+    for mv in mvs:
         w.move(replace(mv, feed=op.cut.feed) if mv.kind == "line" else mv)  # F may not be set yet in cycle mode
 
 

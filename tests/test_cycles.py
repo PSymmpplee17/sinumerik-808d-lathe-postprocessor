@@ -90,3 +90,32 @@ def test_moves_and_previews_cycle():
     res = render_program(sample_project(), today=DAY)
     assert [(p.op_index, p.approximate) for p in res.previews] == [(0, False), (1, True), (2, True)]
     assert all(m.kind == "rapid" or m.feed is not None for m in res.moves)
+
+
+def test_explicit_retract_after_cycle():
+    lines = render_program(sample_project(), today=DAY).text.splitlines()
+    idx = [i for i, l in enumerate(lines) if "CYCLE95" in l]
+    assert len(idx) == 2
+    for i in idx:
+        assert [l.split(" ", 1)[1] for l in lines[i + 1:i + 4]] == ["G0 X36", "Z100", "X200"]
+
+
+def test_cycle_finishing_range_or_passes_rejected():
+    for kw in ({"range": (0, 1)}, {"passes": 2}):
+        p = sample_project()
+        for k, v in kw.items():
+            setattr(p.operations[2], k, v)
+        res = render_program(p, today=DAY)
+        assert not res.ok and any(i.code == "BAD_PARAM" and "развёрнутый код" in i.message for i in res.issues)
+        assert res.text.count("CYCLE95") == 1
+
+
+def test_inner_retract_explicit_after_cycle():
+    p = sample_project()
+    p.blank.bore_diameter = 10
+    p.operations = [Finishing(2, CutData(0.1, vc=220), side="inner")]
+    p.contour = Contour(0, 20, [LineEl(z=Coord(-10)), LineEl(x=Coord(12)), LineEl(z=Coord(-20))])
+    res = render_program(p, today=DAY)
+    lines = res.text.splitlines()
+    i = next(k for k, l in enumerate(lines) if "CYCLE95" in l)
+    assert [l.split(" ", 1)[1] for l in lines[i + 1:i + 4]] == ["G1 X2 Z3 F0.1", "G0 X200", "Z100"]
