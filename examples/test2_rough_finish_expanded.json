@@ -1,0 +1,196 @@
+{
+  "name": "TEST2_EXPANDED",
+  "part": "TEST",
+  "blank": {
+    "diameter": 40,
+    "length": 80,
+    "face_allowance": 1.0,
+    "bore_diameter": 0.0
+  },
+  "contour": {
+    "start_z": 0.0,
+    "start_x": 0.0,
+    "elements": [
+      {
+        "z": null,
+        "x": {
+          "value": 30,
+          "inc": false
+        },
+        "angle": null,
+        "length": null,
+        "after": {
+          "kind": "chamfer",
+          "size": 1
+        },
+        "type": "line"
+      },
+      {
+        "z": {
+          "value": -20,
+          "inc": false
+        },
+        "x": null,
+        "angle": null,
+        "length": null,
+        "after": {
+          "kind": "round",
+          "size": 2
+        },
+        "type": "line"
+      },
+      {
+        "z": null,
+        "x": {
+          "value": 36,
+          "inc": false
+        },
+        "angle": null,
+        "length": null,
+        "after": {
+          "kind": "none",
+          "size": 0.0
+        },
+        "type": "line"
+      },
+      {
+        "z": {
+          "value": -35,
+          "inc": false
+        },
+        "x": null,
+        "angle": null,
+        "length": null,
+        "after": {
+          "kind": "none",
+          "size": 0.0
+        },
+        "type": "line"
+      }
+    ],
+    "x_mode": "diameter"
+  },
+  "tools": [
+    {
+      "t": 1,
+      "d": 1,
+      "kind": "outer",
+      "nose_radius": 0.8,
+      "edge_pos": 3,
+      "insert_angle": 80,
+      "approach_angle": 95,
+      "width": 0.0,
+      "max_rpm": 4000,
+      "comment": "CNMG R0.8"
+    },
+    {
+      "t": 2,
+      "d": 1,
+      "kind": "outer",
+      "nose_radius": 0.4,
+      "edge_pos": 3,
+      "insert_angle": 35,
+      "approach_angle": 93,
+      "width": 0.0,
+      "max_rpm": 4000,
+      "comment": "VBMT R0.4"
+    }
+  ],
+  "operations": [
+    {
+      "tool_t": 1,
+      "cut": {
+        "feed": 0.15,
+        "vc": 180,
+        "rpm": null,
+        "coolant": true,
+        "spindle_dir": "M3"
+      },
+      "tool_d": 1,
+      "depth": 1.0,
+      "x_from": null,
+      "x_to": null,
+      "z_final": 0.0,
+      "safe": {
+        "clear_radial": null,
+        "clear_axial": null,
+        "enabled": true
+      },
+      "kind": "facing"
+    },
+    {
+      "tool_t": 1,
+      "cut": {
+        "feed": 0.25,
+        "vc": 180,
+        "rpm": null,
+        "coolant": true,
+        "spindle_dir": "M3"
+      },
+      "tool_d": 1,
+      "side": "outer",
+      "depth": 2.0,
+      "allow_x": 0.3,
+      "allow_z": 0.1,
+      "allow_contour": 0.0,
+      "feed_plunge": null,
+      "dt": 0.0,
+      "dam": 0.0,
+      "retract": 1.0,
+      "output": "expanded",
+      "safe": {
+        "clear_radial": null,
+        "clear_axial": null,
+        "enabled": true
+      },
+      "kind": "roughing"
+    },
+    {
+      "tool_t": 2,
+      "cut": {
+        "feed": 0.1,
+        "vc": 220,
+        "rpm": null,
+        "coolant": true,
+        "spindle_dir": "M3"
+      },
+      "tool_d": 1,
+      "side": "outer",
+      "range": null,
+      "passes": 1,
+      "output": "expanded",
+      "comp": "computed",
+      "allow_undercut": false,
+      "safe": {
+        "clear_radial": null,
+        "clear_axial": null,
+        "enabled": true
+      },
+      "kind": "finishing"
+    }
+  ],
+  "settings": {
+    "machine": {
+      "max_rpm": 4000,
+      "chuck_max_rpm": 4000,
+      "max_turn_dia": 380.0,
+      "max_turn_len": 520.0,
+      "soft_limits": null
+    },
+    "safe": {
+      "change_x": 200.0,
+      "change_z": 100.0,
+      "clear_radial": 2.0,
+      "clear_axial": 2.0,
+      "lead_len": 2.0
+    },
+    "output": {
+      "block_numbers": true,
+      "block_step": 10,
+      "eol": "\n",
+      "m6": false,
+      "ascii_comments": true,
+      "work_offset": "G54"
+    }
+  }
+}
